@@ -1349,9 +1349,12 @@ public static class WfrWebServer
       <div style="margin-top:12px;text-align:center">
         <canvas id="lockCanvas"></canvas>
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:8px">
         <span class="hint" id="lockInfo">Click/drag pixels to lock (cyan)</span>
-        <button id="btnClearLock" style="padding:3px 9px;font-size:0.72rem">Clear Locks</button>
+        <div style="display:flex;gap:5px;flex-shrink:0">
+          <button id="btnSaveInput" style="padding:3px 8px;font-size:0.72rem" title="Download 1:1 input sample PNG">Save PNG</button>
+          <button id="btnClearLock" style="padding:3px 9px;font-size:0.72rem">Clear Locks</button>
+        </div>
       </div>
     </div>
 
@@ -1442,6 +1445,7 @@ public static class WfrWebServer
       <div>
         <div class="heatmap" id="heatmap"></div>
         <div class="hint" id="axisHint" style="text-align:center"></div>
+        <div class="hint" style="text-align:center;opacity:0.72;margin-top:2px">Click any glowing tile to inspect its variant</div>
         <div class="mini-pair">
           <div class="pane"><div class="pane-title">Original</div><canvas id="cOrigSmall"></canvas></div>
           <div class="pane"><div class="pane-title" id="selSmallTitle">Solved</div><canvas id="cSelSmall"></canvas></div>
@@ -1460,7 +1464,8 @@ public static class WfrWebServer
             <canvas id="cAfter" style="width:100%;height:auto"></canvas>
           </div>
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px">
+        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px;flex-wrap:wrap">
+          <button id="btnDownloadAfter" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Download 1:1 exact-palette PNG of the generated After map">Save Map PNG</button>
           <button id="btnWatchCollapse" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Watch real AC-4 superposition crystallize step-by-step">▶ Watch Collapse</button>
           <button id="btnLivingMorph" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Continuously un-collapse & re-solve random patches live">∞ Living Morph</button>
         </div>
@@ -2056,9 +2061,46 @@ function renderSelectedCell() {
   document.getElementById('btnRerollSolved').disabled = false;
   document.getElementById('btnRerollOrig').disabled = false;
   const isOpenSample = selCell.samples[0] && selCell.samples[0].kind === 'indexed';
+  document.getElementById('btnDownloadAfter').disabled = !selCell.samples[0];
   document.getElementById('btnWatchCollapse').disabled = !isOpenSample;
   document.getElementById('btnLivingMorph').disabled = !isOpenSample;
   renderRerollGrid();
+}
+
+const MINI_FLOPPY_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v6h8V3"/><rect x="7" y="13" width="10" height="8" rx="0.6"/></svg>';
+
+function downloadIndexedPng(pixels, palette, w, h, filename) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(w, h);
+  for (let i = 0; i < pixels.length; i++) {
+    const col = palette[pixels[i]] || [0, 0, 0];
+    img.data[i * 4] = col[0];
+    img.data[i * 4 + 1] = col[1];
+    img.data[i * 4 + 2] = col[2];
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const a = document.createElement('a');
+  a.download = filename;
+  a.href = c.toDataURL('image/png');
+  a.click();
+}
+
+function downloadSampleOutput(sample, palette, baseName) {
+  if (!sample) return;
+  if (sample.kind === 'indexed' && sample.pixels) {
+    downloadIndexedPng(sample.pixels, palette, sample.w, sample.h, `${baseName}.png`);
+  } else if (sample.kind === 'canyon' && sample.rows) {
+    const blob = new Blob([sample.rows.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.download = `${baseName}.txt`;
+    a.href = url;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 let lastReroll = null;
@@ -2067,17 +2109,33 @@ function renderRerollGrid() {
   if (!lastResult || !lastReroll) { grid.innerHTML = ''; return; }
   const showNovel = document.getElementById('chkNovel').checked;
   grid.innerHTML = '';
-  for (const s of lastReroll.samples) {
+  lastReroll.samples.forEach((s, idx) => {
     const box = document.createElement('div');
     box.style.background = '#070d10';
     box.style.border = '1px solid #1d2f38';
     box.style.borderRadius = '6px';
     box.style.padding = '6px';
+    const hdr = document.createElement('div');
+    hdr.style.display = 'flex';
+    hdr.style.justifyContent = 'space-between';
+    hdr.style.alignItems = 'center';
+    hdr.style.marginBottom = '5px';
     const t = document.createElement('div');
     t.className = 'pane-title';
     t.style.fontSize = '0.72rem';
+    t.style.margin = '0';
     t.textContent = s.label;
-    box.appendChild(t);
+    hdr.appendChild(t);
+    if (s.ok) {
+      const dl = document.createElement('button');
+      dl.innerHTML = MINI_FLOPPY_SVG;
+      dl.title = s.kind === 'canyon' ? 'Download canyon grid (.txt)' : 'Download 1:1 generated map PNG';
+      dl.style.padding = '3px 5px';
+      dl.style.lineHeight = '1';
+      dl.onclick = () => downloadSampleOutput(s, lastResult.palette, `${lastResult.name}_${lastResult.profile}_roll${idx + 1}`);
+      hdr.appendChild(dl);
+    }
+    box.appendChild(hdr);
     if (s.ok) {
       const cv = document.createElement('canvas');
       cv.style.width = '100%';
@@ -2094,7 +2152,7 @@ function renderRerollGrid() {
       box.appendChild(fail);
     }
     grid.appendChild(box);
-  }
+  });
 }
 
 async function runReroll(useSolved) {
@@ -2141,20 +2199,19 @@ document.getElementById('chkNovel').onchange = e => {
 };
 document.getElementById('btnDownload').onclick = () => {
   if (!lastResult || !selCell) return;
-  const D = lastResult;
-  const c = document.createElement('canvas');
-  c.width = D.bw; c.height = D.bh;
-  const ctx = c.getContext('2d');
-  const img = ctx.createImageData(D.bw, D.bh);
-  for (let i = 0; i < selCell.bitmap.length; i++) {
-    const col = D.palette[selCell.bitmap[i]] || [0,0,0];
-    img.data[i*4] = col[0]; img.data[i*4+1] = col[1]; img.data[i*4+2] = col[2]; img.data[i*4+3] = 255;
+  downloadIndexedPng(selCell.bitmap, lastResult.palette, lastResult.bw, lastResult.bh, `${lastResult.name}_${lastResult.profile}_solved.png`);
+};
+document.getElementById('btnSaveInput').onclick = () => {
+  if (!currentBmp) return;
+  downloadIndexedPng(currentBmp.pixels, currentBmp.palette, currentBmp.width, currentBmp.height, `${currentBmp.name}_input.png`);
+};
+document.getElementById('btnDownloadAfter').onclick = () => {
+  if (!lastResult || !selCell) return;
+  if (morphMap && morphW > 0 && morphH > 0) {
+    downloadIndexedPng(morphMap, lastResult.palette, morphW, morphH, `${lastResult.name}_${lastResult.profile}_map.png`);
+  } else {
+    downloadSampleOutput(selCell.samples[0], lastResult.palette, `${lastResult.name}_${lastResult.profile}_map`);
   }
-  ctx.putImageData(img, 0, 0);
-  const a = document.createElement('a');
-  a.download = `${D.name}_${D.profile}_solved.png`;
-  a.href = c.toDataURL('image/png');
-  a.click();
 };
 
 // ======================== WATCH COLLAPSE & LIVING MORPH ========================
@@ -2166,6 +2223,7 @@ let morphW = 0, morphH = 0;
 function stopAnimations() {
   if (traceTimer) { clearInterval(traceTimer); traceTimer = null; }
   morphActive = false;
+  morphMap = null;
   const bm = document.getElementById('btnLivingMorph');
   if (bm) { bm.classList.remove('active-toggle'); bm.textContent = '∞ Living Morph'; }
 }
