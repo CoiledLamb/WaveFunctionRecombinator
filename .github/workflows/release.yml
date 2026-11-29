@@ -1,0 +1,57 @@
+name: Build & Publish Releases
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+            archive: zip
+          - rid: osx-arm64
+            os: macos-latest
+            archive: tar.gz
+          - rid: linux-x64
+            os: ubuntu-latest
+            archive: tar.gz
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Publish self-contained ${{ matrix.rid }}
+        run: >
+          dotnet publish WfrQud.csproj -c Release -r ${{ matrix.rid }}
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=None
+          -o dist/WFR-Studio-${{ matrix.rid }}
+
+      - name: Package zip (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: Compress-Archive -Path dist/WFR-Studio-${{ matrix.rid }}/* -DestinationPath WFR-Studio-${{ matrix.rid }}.zip
+
+      - name: Package tar.gz (macOS/Linux)
+        if: matrix.archive == 'tar.gz'
+        run: tar -czf WFR-Studio-${{ matrix.rid }}.tar.gz -C dist WFR-Studio-${{ matrix.rid }}
+
+      - name: Upload Release Asset
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: WFR-Studio-${{ matrix.rid }}.${{ matrix.archive }}

@@ -1,0 +1,353 @@
+[
+  {
+    "file": "cluster_01_20x13.png",
+    "category": "clusters",
+    "w": 20,
+    "h": 13,
+    "grey": 73,
+    "room2x2": 23,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_02_25x17.png",
+    "category": "clusters",
+    "w": 25,
+    "h": 17,
+    "grey": 105,
+    "room2x2": 38,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_03_mouse_22x22.png",
+    "category": "clusters",
+    "w": 22,
+    "h": 22,
+    "grey": 149,
+    "room2x2": 61,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_04_16x19.png",
+    "category": "clusters",
+    "w": 16,
+    "h": 19,
+    "grey": 106,
+    "room2x2": 51,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_05_17x15.png",
+    "category": "clusters",
+    "w": 17,
+    "h": 15,
+    "grey": 89,
+    "room2x2": 42,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_06_17x15.png",
+    "category": "clusters",
+    "w": 17,
+    "h": 15,
+    "grey": 91,
+    "room2x2": 36,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_07_15x15.png",
+    "category": "clusters",
+    "w": 15,
+    "h": 15,
+    "grey": 85,
+    "room2x2": 33,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_08_14x11.png",
+    "category": "clusters",
+    "w": 14,
+    "h": 11,
+    "grey": 47,
+    "room2x2": 16,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_09_15x13.png",
+    "category": "clusters",
+    "w": 15,
+    "h": 13,
+    "grey": 58,
+    "room2x2": 15,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_10_15x13.png",
+    "category": "clusters",
+    "w": 15,
+    "h": 13,
+    "grey": 59,
+    "room2x2": 17,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_11_15x14.png",
+    "category": "clusters",
+    "w": 15,
+    "h": 14,
+    "grey": 72,
+    "room2x2": 24,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_12_12x12.png",
+    "category": "clusters",
+    "w": 12,
+    "h": 12,
+    "grey": 47,
+    "room2x2": 17,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_13_19x17.png",
+    "category": "clusters",
+    "w": 19,
+    "h": 17,
+    "grey": 92,
+    "room2x2": 33,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_14_14x12.png",
+    "category": "clusters",
+    "w": 14,
+    "h": 12,
+    "grey": 32,
+    "room2x2": 7,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_15_15x10.png",
+    "category": "clusters",
+    "w": 15,
+    "h": 10,
+    "grey": 40,
+    "room2x2": 10,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_16_15x12.png",
+    "category": "clusters",
+    "w": 15,
+    "h": 12,
+    "grey": 54,
+    "room2x2": 16,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_17_13x12.png",
+    "category": "clusters",
+    "w": 13,
+    "h": 12,
+    "grey": 20,
+    "room2x2": 3,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_18_14x10.png",
+    "category": "clusters",
+    "w": 14,
+    "h": 10,
+    "grey": 26,
+    "room2x2": 3,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_19_9x11.png",
+    "category": "clusters",
+    "w": 9,
+    "h": 11,
+    "grey": 33,
+    "room2x2": 15,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_20_11x13.png",
+    "category": "clusters",
+    "w": 11,
+    "h": 13,
+    "grey": 40,
+    "room2x2": 8,
+    "inner_black": 0
+  },
+  {
+    "file": "cluster_21_11x10.png",
+    "category": "clusters",
+    "w": 11,
+    "h": 10,
+    "grey": 35,
+    "room2x2": 10,
+    "inner_black": 0
+  },
+  {
+    "file": "corridor_01_13x13.png",
+    "category": "corridors",
+    "w": 13,
+    "h": 13,
+    "grey": 20,
+    "room2x2": 0,
+    "inner_black": 0
+  },
+  {
+    "file": "corridor_02_9x14.png",
+    "category": "corridors",
+    "w": 9,
+    "h": 14,
+    "grey": 16,
+    "room2x2": 0,
+    "inner_black": 0
+  },
+  {
+    "file": "corridor_03_15x11.png",
+    "category": "corridors",
+    "w": 15,
+    "h": 11,
+    "grey": 19,
+    "room2x2": 0,
+    "inner_black": 0
+  },
+  {
+    "file": "corridor_04_13x12.png",
+    "category": "corridors",
+    "w": 13,
+    "h": 12,
+    "grey": 23,
+    "room2x2": 0,
+    "inner_black": 0
+  },
+  {
+    "file": "corridor_05_12x13.png",
+    "category": "corridors",
+    "w": 12,
+    "h": 13,
+    "grey": 21,
+    "room2x2": 0,
+    "inner_black": 0
+  },
+  {
+    "file": "corridor_06_9x15.png",
+    "category": "corridors",
+    "w": 9,
+    "h": 15,
+    "grey": 17,
+    "room2x2": 0,
+    "inner_black": 0
+  },
+  {
+    "file": "pair_01_12x15.png",
+    "category": "pairs",
+    "w": 12,
+    "h": 15,
+    "grey": 52,
+    "room2x2": 30,
+    "inner_black": 0
+  },
+  {
+    "file": "pair_02_12x15.png",
+    "category": "pairs",
+    "w": 12,
+    "h": 15,
+    "grey": 53,
+    "room2x2": 30,
+    "inner_black": 0
+  },
+  {
+    "file": "pair_03_18x8.png",
+    "category": "pairs",
+    "w": 18,
+    "h": 8,
+    "grey": 45,
+    "room2x2": 25,
+    "inner_black": 0
+  },
+  {
+    "file": "pair_04_18x10.png",
+    "category": "pairs",
+    "w": 18,
+    "h": 10,
+    "grey": 48,
+    "room2x2": 26,
+    "inner_black": 0
+  },
+  {
+    "file": "chamber_01_17x14.png",
+    "category": "chambers",
+    "w": 17,
+    "h": 14,
+    "grey": 78,
+    "room2x2": 41,
+    "inner_black": 0
+  },
+  {
+    "file": "chamber_02_11x11.png",
+    "category": "chambers",
+    "w": 11,
+    "h": 11,
+    "grey": 29,
+    "room2x2": 14,
+    "inner_black": 0
+  },
+  {
+    "file": "chamber_03_12x12.png",
+    "category": "chambers",
+    "w": 12,
+    "h": 12,
+    "grey": 48,
+    "room2x2": 24,
+    "inner_black": 0
+  },
+  {
+    "file": "chamber_04_13x10.png",
+    "category": "chambers",
+    "w": 13,
+    "h": 10,
+    "grey": 33,
+    "room2x2": 16,
+    "inner_black": 0
+  },
+  {
+    "file": "chamber_05_14x14.png",
+    "category": "chambers",
+    "w": 14,
+    "h": 14,
+    "grey": 57,
+    "room2x2": 31,
+    "inner_black": 0
+  },
+  {
+    "file": "chamber_06_15x14.png",
+    "category": "chambers",
+    "w": 15,
+    "h": 14,
+    "grey": 73,
+    "room2x2": 37,
+    "inner_black": 0
+  },
+  {
+    "file": "ring_01_15x14.png",
+    "category": "rings",
+    "w": 15,
+    "h": 14,
+    "grey": 44,
+    "room2x2": 9,
+    "inner_black": 9
+  },
+  {
+    "file": "ring_02_15x15.png",
+    "category": "rings",
+    "w": 15,
+    "h": 15,
+    "grey": 48,
+    "room2x2": 11,
+    "inner_black": 9
+  }
+]

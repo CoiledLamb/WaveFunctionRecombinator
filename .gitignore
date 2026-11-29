@@ -1,0 +1,19 @@
+# Build artifacts
+bin/
+obj/
+output/
+dist/
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+
+# Local-only scripts & external game assets (never commit)
+render_qud_tiles.py
+hostpool/
+*.otf

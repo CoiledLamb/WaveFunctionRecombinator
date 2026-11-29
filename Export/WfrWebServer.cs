@@ -1,0 +1,2615 @@
+using System.Diagnostics;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using WfrQud.Core;
+using WfrQud.Profiles;
+
+namespace WfrQud.Export;
+
+/// <summary>
+/// Zero-dependency local drag-and-drop Web GUI (`wfr ui`) powered by System.Net.HttpListener.
+/// Features interactive click/drag pixel lock-mask painting, all WFC toggles (periodic input/output,
+/// side-view ground color, symmetry 1|2|4|8), live 32-thread AC-4 compilation, Before/After comparison
+/// with causal red novel-pattern outlines, and one-click 1:1 exact-palette PNG download.
+/// </summary>
+public static class WfrWebServer
+{
+    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
+
+    public sealed class CompileRequestDto
+    {
+        public string Name { get; set; } = "sample";
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public int[] Pixels { get; set; } = [];
+        public int[][] Palette { get; set; } = [];
+        public int BgColor { get; set; } = 0;
+        public bool[]? LockMask { get; set; }
+        public string Profile { get; set; } = "repair";
+        public int Symmetry { get; set; } = 8;
+        public bool PeriodicInput { get; set; } = true;
+        public bool PeriodicOutput { get; set; } = false;
+        public int GroundColor { get; set; } = -1;
+        public bool AutoCrop { get; set; } = false;
+        public int Iterations { get; set; } = 640;
+        public int Rollouts { get; set; } = 8;
+        public int MinSize { get; set; } = 9;
+        public int MaxSize { get; set; } = 45;
+        public int MaxDiffs { get; set; } = 0;
+        public int GenW { get; set; } = 44;
+        public int GenH { get; set; } = 30;
+        public string? HostpoolDir { get; set; }
+    }
+
+    public sealed class RerollRequestDto
+    {
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public int[] Pixels { get; set; } = [];
+        public int[]? OriginalPixels { get; set; }
+        public int ColorCount { get; set; } = 3;
+        public int BgColor { get; set; } = 0;
+        public string Profile { get; set; } = "repair";
+        public int Symmetry { get; set; } = 8;
+        public bool PeriodicInput { get; set; } = true;
+        public bool PeriodicOutput { get; set; } = false;
+        public int GroundColor { get; set; } = -1;
+        public int GenW { get; set; } = 44;
+        public int GenH { get; set; } = 30;
+        public int Count { get; set; } = 4;
+        public string? HostpoolDir { get; set; }
+    }
+
+    public sealed class TraceRequestDto
+    {
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public int[] Pixels { get; set; } = [];
+        public int[][] Palette { get; set; } = [];
+        public int BgColor { get; set; } = 0;
+        public int Symmetry { get; set; } = 8;
+        public bool PeriodicInput { get; set; } = true;
+        public bool PeriodicOutput { get; set; } = false;
+        public int GroundColor { get; set; } = -1;
+        public int GenW { get; set; } = 44;
+        public int GenH { get; set; } = 30;
+    }
+
+    public sealed class MorphStepRequestDto
+    {
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public int[] SamplePixels { get; set; } = [];
+        public int[]? OriginalSamplePixels { get; set; }
+        public int ColorCount { get; set; } = 3;
+        public int BgColor { get; set; } = 0;
+        public int Symmetry { get; set; } = 8;
+        public bool PeriodicInput { get; set; } = true;
+        public bool PeriodicOutput { get; set; } = false;
+        public int GroundColor { get; set; } = -1;
+        public int MapW { get; set; } = 44;
+        public int MapH { get; set; } = 30;
+        public int[] CurrentMap { get; set; } = [];
+    }
+
+    public static void Run(int port = 5050, string? inputsDir = null, string? presetsDir = null, string? assetsDir = null, string? defaultHostpool = null, bool openBrowser = false)
+    {
+        HttpListener? listener = null;
+        string url = $"http://localhost:{port}/";
+        for (int p = port; p < port + 10; p++)
+        {
+            var tryUrl = $"http://localhost:{p}/";
+            var l = new HttpListener();
+            l.Prefixes.Add(tryUrl);
+            try
+            {
+                l.Start();
+                listener = l;
+                url = tryUrl;
+                break;
+            }
+            catch (HttpListenerException)
+            {
+                l.Close();
+            }
+        }
+        if (listener is null)
+            throw new InvalidOperationException($"Could not bind to localhost ports {port}..{port + 9}. Try --port <num>.");
+
+        using (listener)
+        {
+            Console.WriteLine($"============================================================");
+            Console.WriteLine($"  WFR Studio running at:  {url}");
+            Console.WriteLine($"  CPU Threads: {Environment.ProcessorCount} | Press Ctrl+C to stop");
+            Console.WriteLine($"============================================================");
+
+            if (openBrowser)
+            {
+                try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+                catch { }
+            }
+
+            while (true)
+            {
+                HttpListenerContext ctx;
+                try { ctx = listener.GetContext(); }
+                catch { break; }
+
+                Task.Run(() => HandleRequest(ctx, inputsDir, presetsDir, assetsDir, defaultHostpool));
+            }
+        }
+    }
+
+    private static void HandleRequest(HttpListenerContext ctx, string? inputsDir, string? presetsDir, string? assetsDir, string? defaultHostpool)
+    {
+        try
+        {
+            string path = ctx.Request.Url?.AbsolutePath ?? "/";
+            string method = ctx.Request.HttpMethod.ToUpperInvariant();
+
+            if (method == "GET" && path == "/")
+            {
+                int defIters = Environment.ProcessorCount >= 16 ? 640 : (Environment.ProcessorCount >= 8 ? 384 : 256);
+                string page = UiHtml
+                    .Replace("__DEFAULT_HOSTPOOL__", JsonSerializer.Serialize(defaultHostpool ?? ""))
+                    .Replace("__DEFAULT_ITERS__", defIters.ToString())
+                    .Replace("__THREADS__", Environment.ProcessorCount.ToString());
+                WriteBytes(ctx.Response, 200, "text/html; charset=utf-8", Encoding.UTF8.GetBytes(page));
+                return;
+            }
+
+            if (method == "GET" && (path.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase) || path == "/favicon.ico"))
+            {
+                (string fileName, string contentType) = path.ToLowerInvariant() switch
+                {
+                    "/assets/logo.png" => ("wfr_studio_logo.png", "image/png"),
+                    "/assets/icon.png" => ("wfr_icon.png", "image/png"),
+                    "/assets/badge.png" => ("wfr_badge.png", "image/png"),
+                    "/assets/favicon.png" => ("wfr_favicon.png", "image/png"),
+                    "/assets/medallion.png" => ("wfr_medallion.png", "image/png"),
+                    "/assets/fonts/scp-400.ttf" => (Path.Combine("fonts", "SourceCodePro-Regular.ttf"), "font/ttf"),
+                    "/assets/fonts/scp-600.ttf" => (Path.Combine("fonts", "SourceCodePro-Semibold.ttf"), "font/ttf"),
+                    "/assets/fonts/scp-700.ttf" => (Path.Combine("fonts", "SourceCodePro-Bold.ttf"), "font/ttf"),
+                    "/favicon.ico" => ("wfr_studio.ico", "image/x-icon"),
+                    _ => ("", "")
+                };
+                string? assetPath = (assetsDir is not null && fileName.Length > 0) ? Path.Combine(assetsDir, fileName) : null;
+                if (assetPath is not null && File.Exists(assetPath))
+                {
+                    WriteBytes(ctx.Response, 200, contentType, File.ReadAllBytes(assetPath));
+                    return;
+                }
+                WriteBytes(ctx.Response, 404, "text/plain", "Asset not found"u8.ToArray());
+                return;
+            }
+
+            if (method == "GET" && path == "/api/examples")
+            {
+                var list = BuildBuiltInExamples(inputsDir);
+                WriteJson(ctx.Response, 200, list);
+                return;
+            }
+
+            if (method == "GET" && path == "/api/snippets")
+            {
+                var list = BuildSnippetPresets(presetsDir);
+                WriteJson(ctx.Response, 200, list);
+                return;
+            }
+
+            if (method == "POST" && path == "/api/decode-png")
+            {
+                using var ms = new MemoryStream();
+                ctx.Request.InputStream.CopyTo(ms);
+                string tmp = Path.Combine(Path.GetTempPath(), $"wfr_upload_{Guid.NewGuid():N}.png");
+                try
+                {
+                    File.WriteAllBytes(tmp, ms.ToArray());
+                    var bmp = PngDecoder.LoadIndexedPng(tmp, autoCropBorder: false, maxColors: 16);
+                    string reqName = ctx.Request.QueryString["name"] ?? "uploaded";
+                    WriteJson(ctx.Response, 200, new
+                    {
+                        name = Path.GetFileNameWithoutExtension(reqName),
+                        width = bmp.Width,
+                        height = bmp.Height,
+                        pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
+                        palette = bmp.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
+                        bgColor = (int)bmp.BackgroundColorIndex
+                    });
+                }
+                finally
+                {
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                }
+                return;
+            }
+
+            if (method == "POST" && path == "/api/collapse-trace")
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                var req = JsonSerializer.Deserialize<TraceRequestDto>(reader.ReadToEnd(), JsonOpts)
+                    ?? throw new InvalidDataException("Invalid collapse-trace request.");
+
+                var sw = Stopwatch.StartNew();
+                var pixels = req.Pixels.Select(v => (byte)v).ToArray();
+                var pal = req.Palette.Select(c => new PngRenderer.Rgba((byte)c[0], (byte)c[1], (byte)c[2])).ToArray();
+                var model = OverlappingModel3x3.Compile(
+                    pixels, req.Width, req.Height, pal.Length, (byte)req.BgColor,
+                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: false)
+                    ?? throw new InvalidOperationException("Failed to compile 3x3 WFC model.");
+
+                int gw = Math.Clamp(req.GenW, 12, 96);
+                int gh = Math.Clamp(req.GenH, 12, 64);
+                ulong seed = (ulong)Stopwatch.GetTimestamp() ^ ((ulong)Random.Shared.NextInt64());
+                var rng = new FastRng(seed);
+                var ws = new OverlappingWorkspace();
+
+                List<byte[]>? frames = null;
+                byte[]? finalSym = null;
+                bool ok = false;
+                for (int attempt = 0; attempt < 6; attempt++)
+                {
+                    if (OverlappingWfcSolver.SolveOpenTrace(model, gw, gh, pal, ref rng, ws, out var sym, out var rf, periodic: req.PeriodicOutput, groundColor: req.GroundColor, maxFrames: 42))
+                    {
+                        ok = true; finalSym = sym; frames = rf; break;
+                    }
+                }
+                sw.Stop();
+                if (!ok || frames is null || finalSym is null)
+                    throw new InvalidOperationException("Collapse trace hit contradictions on 6 attempts.");
+
+                WriteJson(ctx.Response, 200, new
+                {
+                    w = gw,
+                    h = gh,
+                    elapsedMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                    frameCount = frames.Count,
+                    framesB64 = frames.Select(Convert.ToBase64String).ToArray(),
+                    finalPixels = finalSym.Select(b => (int)b).ToArray()
+                });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/morph-step")
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                var req = JsonSerializer.Deserialize<MorphStepRequestDto>(reader.ReadToEnd(), JsonOpts)
+                    ?? throw new InvalidDataException("Invalid morph-step request.");
+
+                var sw = Stopwatch.StartNew();
+                var samplePx = req.SamplePixels.Select(v => (byte)v).ToArray();
+                var curMap = req.CurrentMap.Select(v => (byte)v).ToArray();
+                int mw = Math.Clamp(req.MapW, 12, 96);
+                int mh = Math.Clamp(req.MapH, 12, 64);
+                if (curMap.Length != mw * mh)
+                    throw new InvalidDataException("CurrentMap length does not match MapW*MapH.");
+
+                var model = OverlappingModel3x3.Compile(
+                    samplePx, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
+                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: false)
+                    ?? throw new InvalidOperationException("Failed to compile 3x3 WFC model.");
+
+                ulong seed = (ulong)Stopwatch.GetTimestamp() ^ ((ulong)Random.Shared.NextInt64());
+                var rng = new FastRng(seed);
+                var ws = new OverlappingWorkspace();
+
+                int pw = Math.Clamp(mw / 3, 6, 14);
+                int ph = Math.Clamp(mh / 3, 6, 12);
+                int px = 0, py = 0;
+                byte[]? nextMap = null;
+                bool ok = false;
+
+                for (int attempt = 0; attempt < 8; attempt++)
+                {
+                    px = 1 + rng.NextInt(Math.Max(1, mw - pw - 2));
+                    py = 1 + rng.NextInt(Math.Max(1, mh - ph - 2));
+                    if (OverlappingWfcSolver.ResamplePatch(model, mw, mh, curMap, px, py, pw, ph, ref rng, ws, out var nm, periodic: req.PeriodicOutput, groundColor: req.GroundColor))
+                    {
+                        // Prefer a patch that actually changed at least 2 tiles
+                        int changed = 0;
+                        for (int i = 0; i < nm.Length; i++) if (nm[i] != curMap[i]) changed++;
+                        nextMap = nm;
+                        ok = true;
+                        if (changed >= 2) break;
+                    }
+                }
+                sw.Stop();
+
+                int[]? novel = null;
+                if (ok && nextMap is not null && req.OriginalSamplePixels is { Length: > 0 } op && op.Length == samplePx.Length)
+                {
+                    var origCodes = WfrCompiler.Collect3x3Codes(op.Select(v => (byte)v).ToArray(), req.Width, req.Height, req.Symmetry, req.PeriodicInput);
+                    novel = WfrCompiler.ComputeNovelPatternMask(nextMap, mw, mh, origCodes).Select(b => b ? 1 : 0).ToArray();
+                }
+
+                WriteJson(ctx.Response, 200, new
+                {
+                    ok,
+                    px,
+                    py,
+                    pw,
+                    ph,
+                    elapsedMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                    pixels = (nextMap ?? curMap).Select(b => (int)b).ToArray(),
+                    novel
+                });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/reroll")
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                string body = reader.ReadToEnd();
+                var req = JsonSerializer.Deserialize<RerollRequestDto>(body, JsonOpts)
+                    ?? throw new InvalidDataException("Invalid reroll request JSON.");
+
+                var sw = Stopwatch.StartNew();
+                var pixels = req.Pixels.Select(v => (byte)v).ToArray();
+                int count = Math.Clamp(req.Count, 1, 8);
+                bool isCanyon = req.Profile.Equals("warren", StringComparison.OrdinalIgnoreCase);
+                bool isWallRim = req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase)
+                    || UniversalMetrics.IsWallRimEncoding(pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor);
+
+                var model = OverlappingModel3x3.Compile(
+                    pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
+                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: isCanyon)
+                    ?? throw new InvalidOperationException("Failed to compile 3x3 WFC model from bitmap.");
+
+                HashSet<ulong>? origCodes = null;
+                if (req.OriginalPixels is { Length: > 0 } op && op.Length == pixels.Length)
+                {
+                    origCodes = WfrCompiler.Collect3x3Codes(
+                        op.Select(v => (byte)v).ToArray(), req.Width, req.Height, req.Symmetry, req.PeriodicInput);
+                }
+
+                CanyonMask[]? canyons = null;
+                if (isCanyon)
+                {
+                    string? hp = !string.IsNullOrWhiteSpace(req.HostpoolDir) ? req.HostpoolDir : defaultHostpool;
+                    canyons = !string.IsNullOrWhiteSpace(hp) && Directory.Exists(hp)
+                        ? QudMapLoader.LoadQudHostPool(hp, maxCount: Math.Max(6, count), minCarvable: 400)
+                        : QudMapLoader.GenerateQudCanyonSuite(count: Math.Max(6, count), width: 80, height: 25);
+                }
+
+                ulong baseSeed = (ulong)Stopwatch.GetTimestamp() ^ ((ulong)Random.Shared.NextInt64());
+                var rng = new FastRng(baseSeed);
+                var ws = new OverlappingWorkspace();
+                var samples = new List<object>(count);
+                int passed = 0;
+
+                for (int i = 0; i < count; i++)
+                {
+                    if (isCanyon && canyons is { Length: > 0 })
+                    {
+                        var mask = canyons[(int)((baseSeed + (ulong)i) % (ulong)canyons.Length)];
+                        bool ok = false;
+                        byte[]? sym = null;
+                        for (int a = 0; a < 4; a++)
+                        {
+                            if (OverlappingWfcSolver.SolveInCanyon(model, mask, ref rng, ws, out var s, copyOutput: true))
+                            {
+                                ok = true; sym = s; break;
+                            }
+                        }
+                        if (ok && sym is not null)
+                        {
+                            passed++;
+                            samples.Add(new { ok = true, kind = "canyon", label = $"#{i + 1} · {mask.Name}", w = mask.Width, h = mask.Height, rows = BuildCanyonRows(sym, mask, isWallRim) });
+                        }
+                        else
+                        {
+                            samples.Add(new { ok = false, kind = "fail", label = $"#{i + 1} · Contradiction" });
+                        }
+                    }
+                    else
+                    {
+                        int gw = Math.Clamp(req.GenW, 12, 96);
+                        int gh = Math.Clamp(req.GenH, 12, 64);
+                        if (OverlappingWfcSolver.SolveOpen(model, gw, gh, ref rng, ws, out byte[] sym, periodic: req.PeriodicOutput, copyOutput: true, groundColor: req.GroundColor))
+                        {
+                            passed++;
+                            int[]? novel = origCodes is not null
+                                ? WfrCompiler.ComputeNovelPatternMask(sym, gw, gh, origCodes).Select(b => b ? 1 : 0).ToArray()
+                                : null;
+                            samples.Add(new { ok = true, kind = "indexed", label = $"Roll #{i + 1}", w = gw, h = gh, pixels = sym.Select(b => (int)b).ToArray(), novel });
+                        }
+                        else
+                        {
+                            samples.Add(new { ok = false, kind = "fail", label = $"Roll #{i + 1} · Contradiction" });
+                        }
+                    }
+                }
+
+                sw.Stop();
+                WriteJson(ctx.Response, 200, new
+                {
+                    passed,
+                    total = count,
+                    elapsedMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                    samples
+                });
+                return;
+            }
+
+            if (method == "POST" && (path == "/api/compile" || path == "/api/compile-stream"))
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                string body = reader.ReadToEnd();
+                var req = JsonSerializer.Deserialize<CompileRequestDto>(body, JsonOpts)
+                    ?? throw new InvalidDataException("Invalid compile request JSON.");
+
+                if (path == "/api/compile-stream")
+                {
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/x-ndjson; charset=utf-8";
+                    ctx.Response.SendChunked = true;
+                    ctx.Response.Headers["Cache-Control"] = "no-cache";
+                    ctx.Response.Headers["X-Accel-Buffering"] = "no";
+
+                    void SendLine(object payload)
+                    {
+                        byte[] line = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload) + "\n");
+                        ctx.Response.OutputStream.Write(line, 0, line.Length);
+                        ctx.Response.OutputStream.Flush();
+                    }
+
+                    try
+                    {
+                        bool isCanyonReq = req.Profile.Equals("warren", StringComparison.OrdinalIgnoreCase);
+                        HashSet<ulong>? origCodesCache = null;
+                        CanyonMask? previewMask = null;
+                        if (isCanyonReq)
+                        {
+                            string? hp = !string.IsNullOrWhiteSpace(req.HostpoolDir) ? req.HostpoolDir : defaultHostpool;
+                            var cs = !string.IsNullOrWhiteSpace(hp) && Directory.Exists(hp)
+                                ? QudMapLoader.LoadQudHostPool(hp, maxCount: 1, minCarvable: 400)
+                                : QudMapLoader.GenerateQudCanyonSuite(count: 1, width: 80, height: 25);
+                            if (cs.Length > 0) previewMask = cs[0];
+                        }
+
+                        var result = ExecuteCompile(req, defaultHostpool, snap =>
+                        {
+                            origCodesCache ??= WfrCompiler.Collect3x3Codes(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Symmetry, req.PeriodicInput);
+                            bool isWallRim = req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase)
+                                || UniversalMetrics.IsWallRimEncoding(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Palette.Length, (byte)req.BgColor);
+
+                            object? MakeLiveSample(byte[]? px, bool withNovel)
+                            {
+                                if (px is null) return null;
+                                if (isCanyonReq && previewMask is not null && px.Length == previewMask.Width * previewMask.Height)
+                                    return new { kind = "canyon", w = previewMask.Width, h = previewMask.Height, rows = BuildCanyonRows(px, previewMask, isWallRim) };
+                                int[]? novel = withNovel
+                                    ? WfrCompiler.ComputeNovelPatternMask(px, snap.SampleW, snap.SampleH, origCodesCache).Select(b => b ? 1 : 0).ToArray()
+                                    : null;
+                                return new { kind = "indexed", w = snap.SampleW, h = snap.SampleH, pixels = px.Select(b => (int)b).ToArray(), novel };
+                            }
+
+                            SendLine(new
+                            {
+                                type = "progress",
+                                evaluated = snap.Evaluated,
+                                total = snap.TotalIterations,
+                                filled = snap.Filled,
+                                binsX = snap.BinsX,
+                                binsY = snap.BinsY,
+                                cps = snap.CollapsesPerSec,
+                                elapsedSec = snap.ElapsedSec,
+                                bestFit = snap.BestFitness,
+                                bestDiffs = snap.BestDiffs,
+                                bestPatterns = snap.BestPatterns,
+                                bestBx = snap.BestBx,
+                                bestBy = snap.BestBy,
+                                bw = snap.Bw,
+                                bh = snap.Bh,
+                                phase = snap.Phase,
+                                original = snap.OriginalBitmap.Select(b => (int)b).ToArray(),
+                                bestBitmap = snap.BestBitmap?.Select(b => (int)b).ToArray(),
+                                liveBefore = MakeLiveSample(snap.OrigSamplePixels, withNovel: false),
+                                liveSample = MakeLiveSample(snap.BestSamplePixels, withNovel: true),
+                                cells = snap.Cells.Select(c => new { bx = c.Bx, by = c.By, fitness = c.Fitness }).ToArray()
+                            });
+                        });
+                        SendLine(new { type = "done", result });
+                    }
+                    catch (Exception ex)
+                    {
+                        SendLine(new { type = "error", error = ex.Message });
+                    }
+                    finally
+                    {
+                        try { ctx.Response.OutputStream.Close(); } catch { }
+                    }
+                    return;
+                }
+
+                var resultObj = ExecuteCompile(req, defaultHostpool, onProgress: null);
+                WriteJson(ctx.Response, 200, resultObj);
+                return;
+            }
+
+            WriteBytes(ctx.Response, 404, "text/plain", "Not Found"u8.ToArray());
+        }
+        catch (Exception ex)
+        {
+            try { WriteJson(ctx.Response, 500, new { error = ex.Message }); } catch { }
+        }
+    }
+
+    private static object ExecuteCompile(CompileRequestDto req, string? defaultHostpool, Action<WfrProgressSnapshot>? onProgress)
+    {
+        var palette = req.Palette.Select(c => new PngRenderer.Rgba((byte)c[0], (byte)c[1], (byte)c[2])).ToArray();
+        var pixels = req.Pixels.Select(v => (byte)v).ToArray();
+        var bmp = new IndexedBitmap(req.Name, req.Width, req.Height, pixels, palette, (byte)req.BgColor);
+
+        var profile = ProfileLibrary.Resolve(
+            req.Profile, req.MinSize, req.MaxSize, req.Symmetry, req.GenW, req.GenH,
+            periodicInput: req.PeriodicInput,
+            periodicOutput: req.PeriodicOutput,
+            groundColor: req.GroundColor);
+        profile = profile with { AutoCropBorder = req.AutoCrop && (req.LockMask is null || !req.LockMask.Any(x => x)) };
+
+        CanyonMask[]? canyons = null;
+        if (profile.Mode == "canyon")
+        {
+            string? hp = !string.IsNullOrWhiteSpace(req.HostpoolDir) ? req.HostpoolDir : defaultHostpool;
+            canyons = !string.IsNullOrWhiteSpace(hp) && Directory.Exists(hp)
+                ? QudMapLoader.LoadQudHostPool(hp, maxCount: 6, minCarvable: 400)
+                : QudMapLoader.GenerateQudCanyonSuite(count: 6, width: 80, height: 25);
+        }
+
+        bool[]? lockMask = (req.LockMask is not null && req.LockMask.Length == pixels.Length && req.LockMask.Any(b => b))
+            ? req.LockMask
+            : null;
+
+        int? maxDiffs = req.MaxDiffs > 0 ? req.MaxDiffs : null;
+        var res = WfrCompiler.Run(
+            bmp, profile, canyons,
+            iterations: Math.Clamp(req.Iterations, 64, 5000),
+            rolloutsPerCandidate: Math.Clamp(req.Rollouts, 4, 24),
+            maxDiffs: maxDiffs,
+            lockMask: lockMask,
+            quiet: true,
+            onProgress: onProgress);
+
+        var origCodes = WfrCompiler.Collect3x3Codes(
+            res.Original.Pixels, res.Original.Width, res.Original.Height,
+            profile.Symmetry, profile.PeriodicInput);
+
+        bool isCanyon = profile.Mode == "canyon" && res.Canyons is { Length: > 0 };
+        bool isWallRim = profile.FloorColor >= 0 || UniversalMetrics.IsWallRimEncoding(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex);
+
+        object? beforeSample = null;
+        if (res.OriginalEval.SamplePixels.Length > 0)
+        {
+            if (isCanyon)
+            {
+                var m = res.Canyons![0];
+                beforeSample = new { kind = "canyon", w = m.Width, h = m.Height, rows = BuildCanyonRows(res.OriginalEval.SamplePixels[0], m, isWallRim) };
+            }
+            else
+            {
+                beforeSample = new
+                {
+                    kind = "indexed",
+                    w = res.OriginalEval.SampleWidth,
+                    h = res.OriginalEval.SampleHeight,
+                    pixels = res.OriginalEval.SamplePixels[0].Select(b => (int)b).ToArray()
+                };
+            }
+        }
+
+        var cells = new List<object>();
+        for (int by = 0; by < profile.BinsY; by++)
+        {
+            for (int bx = 0; bx < profile.BinsX; bx++)
+            {
+                var el = res.Archive[bx, by];
+                if (el is null) continue;
+                var ev = el.Eval;
+
+                var samples = new List<object>();
+                for (int s = 0; s < ev.SamplePixels.Length; s++)
+                {
+                    if (isCanyon && s < res.Canyons!.Length)
+                    {
+                        var m = res.Canyons[s];
+                        samples.Add(new
+                        {
+                            kind = "canyon",
+                            label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : m.Name,
+                            w = m.Width,
+                            h = m.Height,
+                            rows = BuildCanyonRows(ev.SamplePixels[s], m, isWallRim)
+                        });
+                    }
+                    else
+                    {
+                        var novel = WfrCompiler.ComputeNovelPatternMask(ev.SamplePixels[s], ev.SampleWidth, ev.SampleHeight, origCodes);
+                        samples.Add(new
+                        {
+                            kind = "indexed",
+                            label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : $"Sample #{s + 1}",
+                            w = ev.SampleWidth,
+                            h = ev.SampleHeight,
+                            pixels = ev.SamplePixels[s].Select(b => (int)b).ToArray(),
+                            novel = novel.Select(b => b ? 1 : 0).ToArray()
+                        });
+                    }
+                }
+
+                cells.Add(new
+                {
+                    bx,
+                    by,
+                    fitness = Math.Round(ev.Fitness, 2),
+                    axisX = Math.Round(ev.AxisX, 3),
+                    axisY = Math.Round(ev.AxisY, 3),
+                    patterns = ev.PatternCount,
+                    diffs = ev.PixelDiffs,
+                    metrics = ev.Metrics,
+                    bitmap = el.Pixels.Select(b => (int)b).ToArray(),
+                    samples
+                });
+            }
+        }
+
+        return new
+        {
+            name = res.Original.Name,
+            profile = profile.Name,
+            bw = res.Original.Width,
+            bh = res.Original.Height,
+            bgColor = (int)res.Original.BackgroundColorIndex,
+            palette = res.Original.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
+            original = res.Original.Pixels.Select(b => (int)b).ToArray(),
+            lockMask = res.LockMask?.Select(b => b ? 1 : 0).ToArray(),
+            origPatterns = res.OriginalEval.PatternCount,
+            origSuccessPct = Math.Round(res.OriginalEval.SuccessRate * 100.0, 1),
+            origMetrics = res.OriginalEval.Metrics,
+            beforeSample,
+            binsX = profile.BinsX,
+            binsY = profile.BinsY,
+            axisXLabel = profile.AxisXLabel,
+            axisYLabel = profile.AxisYLabel,
+            minX = profile.MinX,
+            maxX = profile.MaxX,
+            minY = profile.MinY,
+            maxY = profile.MaxY,
+            filled = res.FilledCells,
+            totalEvaluated = res.TotalEvaluated,
+            elapsedSec = Math.Round(res.Elapsed.TotalSeconds, 2),
+            cells
+        };
+    }
+
+    private static List<object> BuildBuiltInExamples(string? inputsDir)
+    {
+        var list = new List<object>();
+
+        // 1) Side-view platformer castle (showcases --ground + --sym 1/2!)
+        string[] plat = [
+            "................",
+            "................",
+            "....BBBB........",
+            "....B..B...BB...",
+            "....BBBB...BB...",
+            "..BBBBBBBBBBBB..",
+            "..B..B....B..B..",
+            "gggggggggggggggg",
+            "dddddddddddddddd",
+            "dddddddddddddddd"
+        ];
+        var pPal = new[] { new[] { 20, 32, 52 }, new[] { 128, 86, 52 }, new[] { 76, 158, 72 }, new[] { 172, 162, 148 } };
+        var pPix = new List<int>();
+        foreach (var r in plat)
+            foreach (char ch in r)
+                pPix.Add(ch switch { '.' => 0, 'd' => 1, 'g' => 2, _ => 3 });
+        list.Add(new
+        {
+            name = "sideview_platformer",
+            recommendedProfile = "repair",
+            recommendedSym = 2,
+            recommendedGround = 1,
+            recommendedPerIn = false,
+            width = 16,
+            height = 10,
+            pixels = pPix.ToArray(),
+            palette = pPal,
+            bgColor = 0
+        });
+
+        // Load clean showcase sample PNGs present in inputs/ (skip lock masks, duplicates, and legacy warren drafts now in Warren Snippets)
+        if (inputsDir is not null && Directory.Exists(inputsDir))
+        {
+            foreach (var file in Directory.GetFiles(inputsDir, "*.png").OrderBy(f => f))
+            {
+                try
+                {
+                    string stem = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
+                    if (stem.EndsWith("_lock") || stem is "sideview_platformer" or "mouse_24x24" or "warren_v3_raw")
+                        continue;
+
+                    var bmp = PngDecoder.LoadIndexedPng(file, autoCropBorder: false, maxColors: 16);
+                    string n = bmp.Name.ToLowerInvariant();
+                    string prof = n.Contains("road") ? "network"
+                                : n.Contains("archipelago") || n.Contains("island") ? "clusters"
+                                : n.Contains("warren") || n.Contains("mouse") ? "warren"
+                                : "repair";
+                    list.Add(new
+                    {
+                        name = bmp.Name,
+                        recommendedProfile = prof,
+                        recommendedSym = 8,
+                        recommendedGround = -1,
+                        recommendedPerIn = true,
+                        width = bmp.Width,
+                        height = bmp.Height,
+                        pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
+                        palette = bmp.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
+                        bgColor = (int)bmp.BackgroundColorIndex
+                    });
+                }
+                catch { }
+            }
+        }
+
+        return list;
+    }
+
+    private sealed class SnippetManifestEntry
+    {
+        public string File { get; set; } = "";
+        public string Category { get; set; } = "clusters";
+    }
+
+    private static List<object> BuildSnippetPresets(string? presetsDir)
+    {
+        var list = new List<object>();
+        if (string.IsNullOrWhiteSpace(presetsDir) || !Directory.Exists(presetsDir))
+            return list;
+
+        var catByFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var orderedFiles = new List<string>();
+        string manifestPath = Path.Combine(presetsDir, "manifest.json");
+        if (File.Exists(manifestPath))
+        {
+            try
+            {
+                var entries = JsonSerializer.Deserialize<List<SnippetManifestEntry>>(File.ReadAllText(manifestPath), JsonOpts);
+                if (entries is not null)
+                {
+                    foreach (var e in entries)
+                    {
+                        string full = Path.Combine(presetsDir, e.File);
+                        if (File.Exists(full))
+                        {
+                            orderedFiles.Add(full);
+                            catByFile[e.File] = e.Category;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (orderedFiles.Count == 0)
+            orderedFiles.AddRange(Directory.GetFiles(presetsDir, "*.png").OrderBy(f => f));
+
+        foreach (var file in orderedFiles)
+        {
+            try
+            {
+                var bmp = PngDecoder.LoadIndexedPng(file, autoCropBorder: false, maxColors: 16);
+                string fn = Path.GetFileName(file);
+                string cat = catByFile.TryGetValue(fn, out var c) ? c
+                    : fn.StartsWith("corridor", StringComparison.OrdinalIgnoreCase) ? "corridors"
+                    : fn.StartsWith("pair", StringComparison.OrdinalIgnoreCase) ? "pairs"
+                    : fn.StartsWith("ring", StringComparison.OrdinalIgnoreCase) ? "rings"
+                    : fn.StartsWith("chamber", StringComparison.OrdinalIgnoreCase) ? "chambers"
+                    : "clusters";
+
+                list.Add(new
+                {
+                    name = bmp.Name,
+                    category = cat,
+                    recommendedProfile = "dungeon",
+                    recommendedSym = 8,
+                    recommendedGround = -1,
+                    recommendedPerIn = true,
+                    width = bmp.Width,
+                    height = bmp.Height,
+                    pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
+                    palette = bmp.Palette.Select(col => new[] { (int)col.R, (int)col.G, (int)col.B }).ToArray(),
+                    bgColor = (int)bmp.BackgroundColorIndex
+                });
+            }
+            catch { }
+        }
+
+        return list;
+    }
+
+    private static string[] BuildCanyonRows(byte[] sym, CanyonMask mask, bool wallRimMode = false)
+    {
+        var rows = new string[mask.Height];
+        for (int y = 0; y < mask.Height; y++)
+        {
+            var buf = new char[mask.Width];
+            for (int x = 0; x < mask.Width; x++)
+            {
+                int i = y * mask.Width + x;
+                if (mask.Cells[i] == MaskCell.Air) buf[x] = mask.OriginalChars[i];
+                else if (mask.Cells[i] == MaskCell.Shell) buf[x] = mask.OriginalChars[i] == 'X' ? 'X' : '#';
+                else if (wallRimMode) buf[x] = sym[i] == 1 ? '.' : (sym[i] == 2 ? 'X' : '#');
+                else buf[x] = sym[i] == 0 ? '#' : '.';
+            }
+            rows[y] = new string(buf);
+        }
+        return rows;
+    }
+
+    private static void WriteJson(HttpListenerResponse resp, int status, object data)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(data));
+        WriteBytes(resp, status, "application/json; charset=utf-8", bytes);
+    }
+
+    private static void WriteBytes(HttpListenerResponse resp, int status, string contentType, byte[] bytes)
+    {
+        resp.StatusCode = status;
+        resp.ContentType = contentType;
+        resp.ContentLength64 = bytes.Length;
+        resp.OutputStream.Write(bytes, 0, bytes.Length);
+        resp.OutputStream.Close();
+    }
+
+    private const string UiHtml = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WFR Studio — Wave Function Recombination</title>
+<link rel="icon" type="image/png" href="/assets/favicon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<style>
+  @font-face { font-family: 'Source Code Pro'; src: url('/assets/fonts/scp-400.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: swap; }
+  @font-face { font-family: 'Source Code Pro'; src: url('/assets/fonts/scp-600.ttf') format('truetype'); font-weight: 600; font-style: normal; font-display: swap; }
+  @font-face { font-family: 'Source Code Pro'; src: url('/assets/fonts/scp-700.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: swap; }
+  :root {
+    --void: #020608;
+    --bg: #040b10;
+    --panel: rgba(3, 11, 17, 0.72);
+    --panel-deep: rgba(2, 8, 13, 0.80);
+    --border: rgba(24, 134, 150, 0.24);
+    --border-bright: rgba(74, 214, 198, 0.50);
+    --text: #d4ebe9;
+    --muted: #6c9ba6;
+    --ivory: #eae1ca;
+    --gold: #eae1ca;
+    --seafoam: #9cf5c5;
+    --accent: #2dd4bf;
+    --pelagic: #0e8ca8;
+    --deep-navy: #05223d;
+    --red: #ff5a43;
+    --mono: 'Source Code Pro', 'Consolas', ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 24px 28px;
+    min-height: 100vh;
+    background-color: var(--void);
+    background-image:
+      radial-gradient(ellipse 70% 45% at 74% 8%, rgba(14, 140, 168, 0.12), rgba(6, 36, 62, 0.05) 52%, transparent 78%),
+      radial-gradient(ellipse 50% 40% at 15% 85%, rgba(45, 212, 191, 0.05), transparent 70%);
+    color: var(--text);
+    font-family: 'Source Code Pro', 'Consolas', ui-monospace, monospace;
+    font-weight: 600;
+  }
+  header {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 14px;
+    margin-bottom: 18px;
+  }
+  #bgWfc {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 0;
+    pointer-events: none;
+    image-rendering: auto;
+    transition: opacity 0.7s ease;
+    opacity: 0.62;
+  }
+  #bgWfc.compiling { opacity: 0.95; }
+  .shell { position: relative; z-index: 1; }
+  button.active-toggle {
+    background: rgba(45, 212, 191, 0.22);
+    border-color: var(--seafoam);
+    color: var(--seafoam);
+    box-shadow: 0 0 12px rgba(45, 212, 191, 0.32);
+  }
+  .brand { display: flex; align-items: center; }
+  .brand-row { display: flex; align-items: center; gap: 14px; }
+  .brand-emblem { width: 46px; height: 46px; display: block; border-radius: 10px; image-rendering: auto; filter: drop-shadow(0 0 10px rgba(45, 212, 191, 0.26)); }
+  .brand-logo { height: 46px; width: auto; display: block; image-rendering: auto; filter: drop-shadow(0 0 12px rgba(45, 212, 191, 0.20)); }
+  button.primary { display: inline-flex; align-items: center; justify-content: center; gap: 9px; }
+  .top-ctrl {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border-radius: 7px;
+    background: rgba(234, 225, 202, 0.05);
+    border: 1px solid rgba(234, 225, 202, 0.24);
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.15s, background 0.15s, color 0.15s, box-shadow 0.15s;
+  }
+  .top-ctrl svg { width: 18px; height: 18px; display: block; }
+  .top-ctrl.is-on, button.top-ctrl:not(:disabled) {
+    background: rgba(234, 225, 202, 0.10);
+    border-color: rgba(234, 225, 202, 0.44);
+    color: var(--ivory);
+  }
+  .top-ctrl:hover:not(:disabled) {
+    background: rgba(234, 225, 202, 0.18);
+    border-color: var(--ivory);
+    color: #fff;
+    box-shadow: 0 0 12px rgba(156, 245, 197, 0.16);
+  }
+  .top-ctrl .slash { opacity: 0; transition: opacity 0.15s; }
+  .top-ctrl:not(.is-on) .slash { opacity: 0.9; }
+  .top-ctrl .hi-dot { fill: var(--red); transition: opacity 0.15s; }
+  .top-ctrl:not(.is-on) .hi-dot { opacity: 0.25; }
+  .top-ctrl input { display: none; }
+  .shell { display: grid; grid-template-columns: 376px 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 1080px) { .shell { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 15px 16px;
+    margin-bottom: 16px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(156, 245, 197, 0.05);
+    backdrop-filter: blur(6px);
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--seafoam);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(24, 134, 150, 0.16);
+  }
+  .dropzone {
+    border: 1px dashed rgba(45, 212, 191, 0.35);
+    border-radius: 8px;
+    padding: 13px;
+    text-align: center;
+    background: var(--panel-deep);
+    cursor: pointer;
+    font-size: 0.80rem;
+    color: var(--muted);
+    transition: border-color 0.15s, background 0.15s, color 0.15s;
+  }
+  .dropzone:hover, .dropzone.drag {
+    border-color: var(--seafoam);
+    background: rgba(10, 42, 56, 0.55);
+    color: var(--ivory);
+  }
+  .examples { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  button, select, input {
+    background: #061722;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-family: var(--mono);
+    font-weight: 600;
+    font-size: 0.78rem;
+    transition: border-color 0.14s, background 0.14s, color 0.14s, box-shadow 0.14s;
+  }
+  select:focus, input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.15); }
+  button { cursor: pointer; font-weight: 600; }
+  button:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--seafoam);
+    background: #0a2535;
+  }
+  button:disabled { opacity: 0.42; cursor: not-allowed; }
+  button.btn-ivory {
+    background: rgba(234, 225, 202, 0.10);
+    border-color: rgba(234, 225, 202, 0.45);
+    color: var(--ivory);
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    letter-spacing: 0.05em;
+  }
+  button.btn-ivory:hover:not(:disabled) {
+    background: rgba(234, 225, 202, 0.18);
+    border-color: var(--ivory);
+    color: #fff;
+    box-shadow: 0 0 14px rgba(156, 245, 197, 0.18);
+  }
+  button.primary {
+    background: rgba(8, 52, 74, 0.72);
+    border: 1px solid rgba(45, 212, 191, 0.46);
+    color: var(--ivory);
+    width: 100%;
+    padding: 10px 14px;
+    font-family: var(--mono);
+    font-size: 0.80rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  button.primary:hover:not(:disabled) {
+    background: rgba(12, 76, 102, 0.85);
+    color: #fff;
+    border-color: var(--seafoam);
+    box-shadow: 0 0 16px rgba(45, 212, 191, 0.18);
+  }
+  button.primary:disabled { opacity: 0.6; cursor: wait; }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 6px; }
+  .field label {
+    display: block;
+    font-family: var(--mono);
+    font-size: 0.66rem;
+    letter-spacing: 0.09em;
+    color: var(--muted);
+    margin-bottom: 4px;
+    text-transform: uppercase;
+  }
+  .field input, .field select { width: 100%; font-family: var(--mono); font-size: 0.78rem; }
+  details.adv {
+    margin: 12px 0;
+    border: 1px solid rgba(24, 134, 150, 0.18);
+    border-radius: 8px;
+    background: var(--panel-deep);
+    padding: 8px 10px;
+  }
+  details.adv summary {
+    cursor: pointer;
+    font-family: var(--mono);
+    font-size: 0.71rem;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: var(--muted);
+    user-select: none;
+  }
+  details.adv summary:hover { color: var(--seafoam); }
+  details.adv[open] summary { color: var(--accent); margin-bottom: 8px; }
+  .checks { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0 4px; font-size: 0.78rem; color: var(--muted); }
+  .checks label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .checks input { width: auto; accent-color: var(--accent); }
+  canvas { display: block; image-rendering: pixelated; }
+  #lockCanvas {
+    cursor: crosshair;
+    border: 1px solid rgba(45, 212, 191, 0.28);
+    border-radius: 6px;
+    margin: 0 auto;
+    box-shadow: 0 0 18px rgba(0, 0, 0, 0.65);
+  }
+  .hint { font-family: var(--mono); font-size: 0.71rem; color: var(--muted); margin-top: 6px; }
+  .res-grid { display: grid; grid-template-columns: 332px 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 1220px) { .res-grid { grid-template-columns: 1fr; } }
+  .heatmap {
+    display: grid;
+    gap: 3px;
+    background: var(--panel-deep);
+    padding: 7px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+  }
+  .cell {
+    aspect-ratio: 1;
+    border-radius: 4px;
+    border: 1px solid rgba(14, 138, 168, 0.15);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.63rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.08s, box-shadow 0.12s;
+  }
+  .cell:hover:not(.empty) { transform: scale(1.06); z-index: 2; }
+  .cell.empty { background: rgba(5, 19, 29, 0.65); border-color: rgba(14, 80, 102, 0.14); cursor: default; color: transparent; }
+  .cell.selected { border: 2px solid var(--ivory); box-shadow: 0 0 12px rgba(156, 245, 197, 0.65); z-index: 3; }
+  .telemetry {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    background: var(--panel-deep);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 7px 12px;
+    margin: 0 0 10px;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.72rem;
+  }
+  .telemetry .tk { color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-right: 4px; font-size: 0.65rem; }
+  .telemetry .tv { color: var(--ivory); font-weight: 700; }
+  .telemetry .sep { color: rgba(24, 134, 150, 0.45); }
+  .mini-pair { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 12px; }
+  .mini-pair .pane { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+  .mini-pair canvas { max-width: 100%; height: auto; }
+  .mini-pair .pane-title { width: 100%; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ba-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+  @media (max-width: 850px) { .ba-grid { grid-template-columns: 1fr; } }
+  .pane {
+    background: var(--panel-deep);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 11px;
+  }
+  .pane-title {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin-bottom: 7px;
+  }
+  .status {
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    color: var(--seafoam);
+    margin-top: 9px;
+    min-height: 20px;
+  }
+  .prog-wrap {
+    height: 5px;
+    margin-top: 8px;
+    border-radius: 999px;
+    background: rgba(6, 32, 48, 0.85);
+    border: 1px solid rgba(24, 134, 150, 0.25);
+    overflow: hidden;
+    display: none;
+  }
+  .prog-wrap.active { display: block; }
+  .prog-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #0b6d8f 0%, #2dd4bf 65%, #c4f2c8 100%);
+    transition: width 0.18s ease-out;
+  }
+  .empty-state {
+    padding: 36px 20px;
+    text-align: center;
+    border: 1px dashed rgba(24, 134, 150, 0.25);
+    border-radius: 8px;
+    background: rgba(3, 9, 13, 0.6);
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    line-height: 1.7;
+  }
+  .empty-state b { color: var(--ivory); font-weight: 600; }
+  .snip-drawer { margin-top: 10px; background: var(--panel-deep); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .snip-tabs { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+  .snip-tabs button { padding: 3px 8px; font-family: var(--mono); font-size: 0.68rem; }
+  .snip-tabs button.active { background: #0c4d63; border-color: var(--seafoam); color: #fff; }
+  .snip-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 0.72rem; color: var(--muted); }
+  .snip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); gap: 6px; max-height: 240px; overflow-y: auto; padding-right: 2px; }
+  .snip-grid::-webkit-scrollbar { width: 6px; }
+  .snip-grid::-webkit-scrollbar-track { background: #03090d; }
+  .snip-grid::-webkit-scrollbar-thumb { background: #144d5e; border-radius: 3px; }
+  .snip-item { position: relative; background: #000; border: 1px solid rgba(24, 134, 150, 0.28); border-radius: 6px; padding: 4px; display: flex; flex-direction: column; align-items: center; cursor: pointer; transition: border-color 0.12s, box-shadow 0.12s; }
+  .snip-item:hover { border-color: var(--accent); box-shadow: 0 0 10px rgba(45, 212, 191, 0.18); }
+  .snip-item.picked { border: 2px solid var(--ivory); box-shadow: 0 0 9px rgba(234, 225, 202, 0.40); }
+  .snip-item canvas { max-width: 58px; max-height: 52px; width: auto; height: auto; }
+  .snip-item .lbl { font-family: var(--mono); font-size: 0.58rem; color: var(--muted); margin-top: 3px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 64px; }
+  .snip-pick { position: absolute; top: 2px; right: 2px; width: 17px; height: 17px; border-radius: 4px; border: 1px solid rgba(45, 212, 191, 0.35); background: rgba(3, 10, 15, 0.90); color: var(--text); font-size: 0.68rem; line-height: 15px; text-align: center; padding: 0; }
+  .snip-item.picked .snip-pick { background: var(--ivory); color: #030a0f; border-color: var(--ivory); font-weight: 800; }
+</style>
+</head>
+<body>
+<canvas id="bgWfc"></canvas>
+<header>
+  <div class="brand">
+    <div class="brand-row">
+      <img src="/assets/badge.png" alt="" class="brand-emblem">
+      <img src="/assets/logo.png" alt="WFR STUDIO" class="brand-logo">
+    </div>
+  </div>
+  <div id="topActions" style="display:flex;gap:8px;align-items:center">
+    <button id="btnMotion" class="top-ctrl is-on" title="Background motion: On" aria-label="Toggle background motion">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 8.5c2.2-2.2 4.8-2.2 7 0s4.8 2.2 7 0 4-2.2 6 0"/>
+        <path d="M2 15.5c2.2-2.2 4.8-2.2 7 0s4.8 2.2 7 0 4-2.2 6 0"/>
+        <line class="slash" x1="4" y1="20" x2="20" y2="4" stroke="currentColor" stroke-width="2"/>
+      </svg>
+    </button>
+    <label id="lblNovel" class="top-ctrl is-on" title="Highlight unlocked 3×3 patterns (On)" aria-label="Highlight unlocked 3x3 patterns">
+      <input type="checkbox" id="chkNovel" checked>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+        <rect x="3" y="3" width="5" height="5" rx="0.8"/>
+        <rect x="9.5" y="3" width="5" height="5" rx="0.8"/>
+        <rect x="16" y="3" width="5" height="5" rx="0.8"/>
+        <rect x="3" y="9.5" width="5" height="5" rx="0.8"/>
+        <rect class="hi-dot" x="9.5" y="9.5" width="5" height="5" rx="0.8" stroke="var(--red)"/>
+        <rect x="16" y="9.5" width="5" height="5" rx="0.8"/>
+        <rect x="3" y="16" width="5" height="5" rx="0.8"/>
+        <rect x="9.5" y="16" width="5" height="5" rx="0.8"/>
+        <rect x="16" y="16" width="5" height="5" rx="0.8"/>
+      </svg>
+    </label>
+    <button id="btnDownload" class="top-ctrl" disabled title="Download 1:1 Solved PNG" aria-label="Download 1:1 Solved PNG">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/>
+        <path d="M7 3v6h8V3"/>
+        <rect x="7" y="13" width="10" height="8" rx="0.6"/>
+        <line x1="13" y1="5" x2="13" y2="7"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<div class="shell">
+  <div>
+    <div class="card">
+      <h2>01 · Sample</h2>
+      <div class="dropzone" id="dropzone">
+        Drop 2–16 color <b>.png</b> · or click
+        <input type="file" id="fileInput" accept="image/png" style="display:none">
+      </div>
+      <div class="examples" id="examples"></div>
+
+      <div id="snipDrawer" class="snip-drawer" style="display:none">
+        <div class="snip-tabs" id="snipTabs"></div>
+        <div class="snip-actions">
+          <button id="btnPackSnips" disabled style="padding:4px 8px;font-size:0.72rem;border-color:var(--ivory);color:var(--ivory)">Combine Selected (0)</button>
+          <button id="btnStarterMix" style="padding:4px 8px;font-size:0.72rem">Starter Mix (4)</button>
+          <button id="btnClearSnips" style="padding:4px 8px;font-size:0.72rem">Clear</button>
+          <span style="font-family:var(--mono);font-size:0.64rem">Click=load · <b>+</b>=multi-pack</span>
+        </div>
+        <div class="snip-grid" id="snipGrid"></div>
+      </div>
+
+      <div style="margin-top:12px;text-align:center">
+        <canvas id="lockCanvas"></canvas>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
+        <span class="hint" id="lockInfo">Click/drag pixels to lock (cyan)</span>
+        <button id="btnClearLock" style="padding:3px 9px;font-size:0.72rem">Clear Locks</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>02 · Settings</h2>
+      <div class="form-grid">
+        <div class="field">
+          <label>Profile</label>
+          <select id="selProfile">
+            <option value="repair">repair (universal fixer)</option>
+            <option value="clusters">clusters (islands / ruins)</option>
+            <option value="network">network (roads / webs)</option>
+            <option value="dungeon">dungeon (wall-rim rooms & corridors)</option>
+            <option value="warren">warren (Qud canyons)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Symmetry</label>
+          <select id="selSym">
+            <option value="8" selected>8 (rotations + flips)</option>
+            <option value="4">4 (90° rotations)</option>
+            <option value="2">2 (horizontal flip)</option>
+            <option value="1">1 (none / exact)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Iterations</label>
+          <input type="number" id="inIters" value="__DEFAULT_ITERS__" min="64" max="4000" step="64">
+        </div>
+        <div class="field">
+          <label>Max Pixel Diffs (0=any)</label>
+          <input type="number" id="inMaxDiffs" value="0" min="0" max="200">
+        </div>
+      </div>
+
+      <details class="adv">
+        <summary>Advanced WFC Dials</summary>
+        <div class="form-grid">
+          <div class="field">
+            <label>Ground Row Pin</label>
+            <select id="selGround"><option value="-1">None</option></select>
+          </div>
+          <div class="field">
+            <label>Rollouts / Candidate</label>
+            <input type="number" id="inRollouts" value="8" min="4" max="20">
+          </div>
+          <div class="field">
+            <label>Min Cluster / Room</label>
+            <input type="number" id="inMinSize" value="9" min="2" max="200">
+          </div>
+          <div class="field">
+            <label>Max Cluster / Room</label>
+            <input type="number" id="inMaxSize" value="45" min="4" max="400">
+          </div>
+          <div class="field">
+            <label>Gen Width</label>
+            <input type="number" id="inGenW" value="44" min="16" max="96">
+          </div>
+          <div class="field">
+            <label>Gen Height</label>
+            <input type="number" id="inGenH" value="30" min="12" max="64">
+          </div>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="chkPerIn" checked> Periodic Input</label>
+          <label><input type="checkbox" id="chkPerOut"> Periodic Output</label>
+          <label><input type="checkbox" id="chkCrop"> Auto-Crop Border</label>
+        </div>
+      </details>
+
+      <div class="field" id="hostpoolRow" style="display:none;margin-bottom:10px">
+        <label>Qud Hostpool Folder (optional)</label>
+        <input type="text" id="inHostpool">
+      </div>
+
+      <button class="primary" id="btnRun">Compile with AC-4 MAP-Elites</button>
+      <div class="prog-wrap" id="progWrap"><div class="prog-fill" id="progFill"></div></div>
+      <div class="status" id="status"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 id="resTitle">03 · Results</h2>
+    <div id="emptyPrompt" class="empty-state">
+      Pick a sample, paint optional locks, and hit <b>Compile</b>.
+    </div>
+    <div class="res-grid" id="resGrid" style="display:none">
+      <div>
+        <div class="heatmap" id="heatmap"></div>
+        <div class="hint" id="axisHint" style="text-align:center"></div>
+        <div class="mini-pair">
+          <div class="pane"><div class="pane-title">Original</div><canvas id="cOrigSmall"></canvas></div>
+          <div class="pane"><div class="pane-title" id="selSmallTitle">Solved</div><canvas id="cSelSmall"></canvas></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="telemetry" id="metrics"></div>
+        <div class="ba-grid">
+          <div class="pane">
+            <div class="pane-title" id="beforeTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Before (Original)</div>
+            <canvas id="cBefore" style="width:100%;height:auto"></canvas>
+          </div>
+          <div class="pane">
+            <div class="pane-title" id="afterTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">After (Solved)</div>
+            <canvas id="cAfter" style="width:100%;height:auto"></canvas>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px">
+          <button id="btnWatchCollapse" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Watch real AC-4 superposition crystallize step-by-step">▶ Watch Collapse</button>
+          <button id="btnLivingMorph" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Continuously un-collapse & re-solve random patches live">∞ Living Morph</button>
+        </div>
+
+        <div class="pane" style="margin-top:12px">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+            <div class="pane-title" id="rerollTitle" style="margin:0">Live 4× Consistency Check — click to roll 4 fresh seeds</div>
+            <div style="display:flex;gap:6px">
+              <button id="btnRerollSolved" disabled style="padding:4px 10px;font-size:0.74rem;border-color:var(--accent);color:var(--seafoam)">Roll 4× (Solved)</button>
+              <button id="btnRerollOrig" disabled style="padding:4px 10px;font-size:0.74rem">Roll 4× (Original)</button>
+            </div>
+          </div>
+          <div id="rerollGrid" class="ba-grid" style="margin-top:0"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const DEFAULT_HOSTPOOL = __DEFAULT_HOSTPOOL__;
+document.getElementById('inHostpool').value = DEFAULT_HOSTPOOL;
+
+let currentBmp = null;   // { name, width, height, pixels, palette, bgColor }
+let lockMask = [];
+let painting = false;
+let paintVal = true;
+let lastResult = null;
+let selCell = null;
+
+function rgb(pal, idx) {
+  const c = pal[idx] || [255, 0, 255];
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+
+function loadBitmapIntoEditor(b) {
+  currentBmp = b;
+  lockMask = new Array(b.width * b.height).fill(false);
+  const selG = document.getElementById('selGround');
+  selG.innerHTML = '<option value="-1">None</option>' + b.palette.map((c, i) => `<option value="${i}">Color ${i} (rgb ${c[0]},${c[1]},${c[2]})</option>`).join('');
+  if (b.recommendedProfile) document.getElementById('selProfile').value = b.recommendedProfile;
+  if (b.recommendedSym) document.getElementById('selSym').value = String(b.recommendedSym);
+  if (b.recommendedGround !== undefined) selG.value = String(b.recommendedGround);
+  if (b.recommendedPerIn !== undefined) document.getElementById('chkPerIn').checked = !!b.recommendedPerIn;
+  toggleHostpool();
+  drawLockEditor();
+}
+
+function drawLockEditor() {
+  if (!currentBmp) return;
+  const c = document.getElementById('lockCanvas');
+  const px = Math.max(10, Math.min(20, Math.floor(300 / Math.max(currentBmp.width, currentBmp.height))));
+  c.width = currentBmp.width * px;
+  c.height = currentBmp.height * px;
+  c.dataset.px = px;
+  const ctx = c.getContext('2d');
+  for (let y = 0; y < currentBmp.height; y++) {
+    for (let x = 0; x < currentBmp.width; x++) {
+      const i = y * currentBmp.width + x;
+      ctx.fillStyle = rgb(currentBmp.palette, currentBmp.pixels[i]);
+      ctx.fillRect(x * px, y * px, px, px);
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.strokeRect(x * px, y * px, px, px);
+      if (lockMask[i]) {
+        ctx.strokeStyle = '#4ecdc4';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x * px + 1, y * px + 1, px - 2, px - 2);
+        ctx.lineWidth = 1;
+      }
+    }
+  }
+  const locked = lockMask.filter(Boolean).length;
+  document.getElementById('lockInfo').textContent = `${currentBmp.name} (${currentBmp.width}×${currentBmp.height}) · ${locked} locked px`;
+}
+
+function canvasPixelFromEvent(e) {
+  const c = document.getElementById('lockCanvas');
+  const r = c.getBoundingClientRect();
+  const px = Number(c.dataset.px || 14);
+  const x = Math.floor((e.clientX - r.left) * (c.width / r.width) / px);
+  const y = Math.floor((e.clientY - r.top) * (c.height / r.height) / px);
+  if (!currentBmp || x < 0 || y < 0 || x >= currentBmp.width || y >= currentBmp.height) return -1;
+  return y * currentBmp.width + x;
+}
+
+const lockCanvas = document.getElementById('lockCanvas');
+lockCanvas.onmousedown = e => {
+  const i = canvasPixelFromEvent(e);
+  if (i < 0) return;
+  painting = true;
+  paintVal = !lockMask[i];
+  lockMask[i] = paintVal;
+  drawLockEditor();
+};
+lockCanvas.onmousemove = e => {
+  if (!painting) return;
+  const i = canvasPixelFromEvent(e);
+  if (i >= 0 && lockMask[i] !== paintVal) { lockMask[i] = paintVal; drawLockEditor(); }
+};
+window.onmouseup = () => { painting = false; };
+document.getElementById('btnClearLock').onclick = () => { lockMask.fill(false); drawLockEditor(); };
+
+function toggleHostpool() {
+  document.getElementById('hostpoolRow').style.display =
+    document.getElementById('selProfile').value === 'warren' ? 'block' : 'none';
+}
+document.getElementById('selProfile').onchange = toggleHostpool;
+
+// Drag-and-drop PNG upload
+const dz = document.getElementById('dropzone');
+const fi = document.getElementById('fileInput');
+dz.onclick = () => fi.click();
+dz.ondragover = e => { e.preventDefault(); dz.classList.add('drag'); };
+dz.ondragleave = () => dz.classList.remove('drag');
+dz.ondrop = e => { e.preventDefault(); dz.classList.remove('drag'); if (e.dataTransfer.files[0]) uploadPng(e.dataTransfer.files[0]); };
+fi.onchange = () => { if (fi.files[0]) uploadPng(fi.files[0]); };
+
+async function uploadPng(file) {
+  document.getElementById('status').textContent = `Decoding ${file.name}...`;
+  const resp = await fetch(`/api/decode-png?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+  const data = await resp.json();
+  if (data.error) { document.getElementById('status').textContent = 'Error: ' + data.error; return; }
+  loadBitmapIntoEditor(data);
+  document.getElementById('status').textContent = `Loaded ${data.name} (${data.width}×${data.height}, ${data.palette.length} colors)`;
+}
+
+let allSnippets = [];
+let activeSnipCat = 'all';
+const pickedSnips = new Set();
+
+function renderSnipDrawer() {
+  const tabsEl = document.getElementById('snipTabs');
+  const gridEl = document.getElementById('snipGrid');
+  const cats = ['all', 'clusters', 'corridors', 'pairs', 'chambers', 'rings'];
+  const counts = { all: allSnippets.length };
+  for (const s of allSnippets) counts[s.category] = (counts[s.category] || 0) + 1;
+
+  tabsEl.innerHTML = '';
+  for (const c of cats) {
+    if (c !== 'all' && !counts[c]) continue;
+    const b = document.createElement('button');
+    b.className = activeSnipCat === c ? 'active' : '';
+    b.textContent = `${c[0].toUpperCase() + c.slice(1)} (${counts[c] || 0})`;
+    b.onclick = () => { activeSnipCat = c; renderSnipDrawer(); };
+    tabsEl.appendChild(b);
+  }
+
+  const btnPack = document.getElementById('btnPackSnips');
+  btnPack.textContent = `Combine Selected (${pickedSnips.size})`;
+  btnPack.disabled = pickedSnips.size < 2;
+
+  gridEl.innerHTML = '';
+  const shown = activeSnipCat === 'all' ? allSnippets : allSnippets.filter(s => s.category === activeSnipCat);
+  for (const s of shown) {
+    const item = document.createElement('div');
+    const isPicked = pickedSnips.has(s.name);
+    item.className = 'snip-item' + (isPicked ? ' picked' : '');
+    item.title = `${s.name} (${s.width}×${s.height}) — Click to load, or click + to combine multiple`;
+
+    const cv = document.createElement('canvas');
+    const sc = 3;
+    cv.width = s.width * sc; cv.height = s.height * sc;
+    const ctx = cv.getContext('2d');
+    for (let y = 0; y < s.height; y++) {
+      for (let x = 0; x < s.width; x++) {
+        ctx.fillStyle = rgb(s.palette, s.pixels[y * s.width + x]);
+        ctx.fillRect(x * sc, y * sc, sc, sc);
+      }
+    }
+    item.appendChild(cv);
+
+    const lbl = document.createElement('div');
+    lbl.className = 'lbl';
+    lbl.textContent = s.name.replace(/_\d+x\d+$/, '');
+    item.appendChild(lbl);
+
+    const pickBtn = document.createElement('button');
+    pickBtn.className = 'snip-pick';
+    pickBtn.textContent = isPicked ? '✓' : '+';
+    pickBtn.onclick = e => {
+      e.stopPropagation();
+      if (pickedSnips.has(s.name)) pickedSnips.delete(s.name);
+      else pickedSnips.add(s.name);
+      renderSnipDrawer();
+    };
+    item.appendChild(pickBtn);
+
+    item.onclick = e => {
+      if (e.shiftKey || e.ctrlKey) {
+        if (pickedSnips.has(s.name)) pickedSnips.delete(s.name);
+        else pickedSnips.add(s.name);
+        renderSnipDrawer();
+      } else {
+        loadBitmapIntoEditor(s);
+        document.getElementById('status').textContent = `Loaded snippet ${s.name} (${s.width}×${s.height}) with dungeon profile.`;
+      }
+    };
+    gridEl.appendChild(item);
+  }
+}
+
+function packSnippets(snips, packName) {
+  if (!snips || snips.length === 0) return;
+  if (snips.length === 1) { loadBitmapIntoEditor(snips[0]); return; }
+  // Strip outer 1px black margin from each snippet, pack cleanly with 1px gutter & 1px outer border
+  const trimmed = snips.map(s => {
+    const iw = Math.max(1, s.width - 2), ih = Math.max(1, s.height - 2);
+    const pix = new Array(iw * ih).fill(0);
+    for (let y = 0; y < ih; y++)
+      for (let x = 0; x < iw; x++)
+        pix[y * iw + x] = s.pixels[(y + 1) * s.width + (x + 1)];
+    return { name: s.name, w: iw, h: ih, pix };
+  }).sort((a, b) => b.h - a.h);
+
+  const totalArea = trimmed.reduce((acc, t) => acc + (t.w + 1) * (t.h + 1), 0);
+  const maxW = Math.max(Math.ceil(Math.sqrt(totalArea * 1.15)), trimmed[0].w + 2);
+
+  let cx = 1, cy = 1, rowH = 0, outW = 2, outH = 2;
+  const placed = [];
+  for (const t of trimmed) {
+    if (cx > 1 && cx + t.w + 1 > maxW) {
+      cy += rowH + 1;
+      cx = 1;
+      rowH = 0;
+    }
+    placed.push({ x: cx, y: cy, t });
+    outW = Math.max(outW, cx + t.w + 1);
+    rowH = Math.max(rowH, t.h);
+    outH = Math.max(outH, cy + rowH + 1);
+    cx += t.w + 1;
+  }
+
+  const outPix = new Array(outW * outH).fill(0);
+  for (const p of placed) {
+    for (let y = 0; y < p.t.h; y++)
+      for (let x = 0; x < p.t.w; x++)
+        outPix[(p.y + y) * outW + (p.x + x)] = p.t.pix[y * p.t.w + x];
+  }
+
+  const composite = {
+    name: packName || `warren_mix_${snips.length}snips`,
+    recommendedProfile: 'dungeon',
+    recommendedSym: 8,
+    recommendedGround: -1,
+    recommendedPerIn: true,
+    width: outW,
+    height: outH,
+    pixels: outPix,
+    palette: snips[0].palette,
+    bgColor: 0
+  };
+  loadBitmapIntoEditor(composite);
+  document.getElementById('status').textContent = `Packed ${snips.length} snippets into ${outW}×${outH} composite (${composite.name}). Ready to compile!`;
+}
+
+document.getElementById('btnPackSnips').onclick = () => {
+  const chosen = allSnippets.filter(s => pickedSnips.has(s.name));
+  packSnippets(chosen, `warren_custom_${chosen.length}`);
+};
+document.getElementById('btnClearSnips').onclick = () => { pickedSnips.clear(); renderSnipDrawer(); };
+document.getElementById('btnStarterMix').onclick = () => {
+  const pickNames = ['cluster_03_mouse_22x22', 'cluster_01_20x13', 'corridor_01_13x13', 'ring_01_15x14'];
+  const chosen = pickNames.map(n => allSnippets.find(s => s.name === n)).filter(Boolean);
+  if (chosen.length > 0) {
+    pickedSnips.clear();
+    chosen.forEach(s => pickedSnips.add(s.name));
+    renderSnipDrawer();
+    packSnippets(chosen, 'warren_starter_mix');
+  }
+};
+
+async function initExamples() {
+  const [exResp, snResp] = await Promise.all([fetch('/api/examples'), fetch('/api/snippets')]);
+  const exs = await exResp.json();
+  allSnippets = await snResp.json();
+
+  const box = document.getElementById('examples');
+  box.innerHTML = '';
+  exs.forEach((ex, i) => {
+    const btn = document.createElement('button');
+    btn.textContent = ex.name;
+    btn.style.fontSize = '0.75rem';
+    btn.onclick = () => loadBitmapIntoEditor(ex);
+    box.appendChild(btn);
+  });
+
+  if (allSnippets.length > 0) {
+    const toggle = document.createElement('button');
+    toggle.id = 'btnToggleSnips';
+    toggle.textContent = `Warren Snippets (${allSnippets.length}) ▾`;
+    toggle.style.fontSize = '0.75rem';
+    toggle.style.borderColor = 'var(--gold)';
+    toggle.style.color = 'var(--gold)';
+    toggle.onclick = () => {
+      const dr = document.getElementById('snipDrawer');
+      const open = dr.style.display === 'none';
+      dr.style.display = open ? 'block' : 'none';
+      toggle.textContent = `Warren Snippets (${allSnippets.length}) ${open ? '▴' : '▾'}`;
+      if (open) renderSnipDrawer();
+    };
+    box.appendChild(toggle);
+
+    const defSnip = allSnippets.find(s => s.name.startsWith('cluster_01')) || allSnippets[0];
+    loadBitmapIntoEditor(defSnip);
+  } else if (exs.length > 0) {
+    loadBitmapIntoEditor(exs[0]);
+  }
+}
+
+function renderLiveProgress(p) {
+  if (!currentBmp) return;
+  document.getElementById('emptyPrompt').style.display = 'none';
+  document.getElementById('resGrid').style.display = 'grid';
+
+  const pct = p.phase === 'previews'
+    ? 96
+    : Math.max(4, Math.min(94, Math.round((p.evaluated / Math.max(1, p.total)) * 92)));
+  document.getElementById('progFill').style.width = pct + '%';
+
+  const phaseTxt = p.phase === 'baseline'
+    ? 'Baseline evaluated · evolving...'
+    : p.phase === 'previews'
+      ? `Rendering previews · ${p.filled} elites (${p.cps} collapses/s)`
+      : `Evolving ${p.evaluated}/${p.total} · ${p.cps} collapses/s · ${p.filled} elites · best ${p.bestFit}`;
+  document.getElementById('status').textContent = phaseTxt;
+
+  // Live pelagic MAP-Elites heatmap update
+  const map = new Map();
+  let minF = Infinity, maxF = -Infinity;
+  for (const c of p.cells) {
+    map.set(`${c.bx},${c.by}`, c);
+    if (c.fitness < minF) minF = c.fitness;
+    if (c.fitness > maxF) maxF = c.fitness;
+  }
+  const hm = document.getElementById('heatmap');
+  hm.style.gridTemplateColumns = `repeat(${p.binsX}, 1fr)`;
+  hm.innerHTML = '';
+  for (let by = p.binsY - 1; by >= 0; by--) {
+    for (let bx = 0; bx < p.binsX; bx++) {
+      const c = map.get(`${bx},${by}`);
+      const d = document.createElement('div');
+      if (!c) d.className = 'cell empty';
+      else {
+        const t = maxF > minF ? (c.fitness - minF) / (maxF - minF) : 1;
+        const [r, g, b] = pelagicColor(t);
+        const isBest = bx === p.bestBx && by === p.bestBy;
+        d.className = 'cell' + (isBest ? ' selected' : '');
+        d.style.background = `rgb(${r},${g},${b})`;
+        d.style.color = t > 0.48 ? '#021216' : '#c8ecec';
+        d.textContent = Math.round(c.fitness);
+      }
+      hm.appendChild(d);
+    }
+  }
+
+  // Live Original vs Best-So-Far bitmap with red diffs!
+  const locks = (p.bw === currentBmp.width && p.bh === currentBmp.height) ? lockMask : null;
+  if (p.original) {
+    drawMiniBmp(document.getElementById('cOrigSmall'), p.original, null, locks, currentBmp.palette, p.bw, p.bh);
+  }
+  if (p.bestBitmap) {
+    drawMiniBmp(document.getElementById('cSelSmall'), p.bestBitmap, p.original, locks, currentBmp.palette, p.bw, p.bh);
+    document.getElementById('selSmallTitle').textContent = `Live Best (${p.bestDiffs} px edited, ${p.bestPatterns} patterns)`;
+  }
+  if (p.liveBefore) {
+    document.getElementById('beforeTitle').textContent = 'Before (Original Sample)';
+    drawMapCanvas(document.getElementById('cBefore'), p.liveBefore, currentBmp.palette, false);
+  }
+  if (p.liveSample) {
+    document.getElementById('afterTitle').textContent = `After (Live Best · fit ${p.bestFit} · ${p.bestDiffs} px)`;
+    drawMapCanvas(document.getElementById('cAfter'), p.liveSample, currentBmp.palette, document.getElementById('chkNovel').checked);
+  }
+}
+
+document.getElementById('btnRun').onclick = async () => {
+  if (!currentBmp) return;
+  stopAnimations();
+  const btn = document.getElementById('btnRun');
+  const progWrap = document.getElementById('progWrap');
+  const progFill = document.getElementById('progFill');
+  btn.disabled = true;
+  progWrap.classList.add('active');
+  progFill.style.width = '3%';
+  wfcBg.setCompiling(true);
+  document.getElementById('status').textContent = 'Starting AC-4 MAP-Elites across all CPU threads...';
+  try {
+    const payload = {
+      name: currentBmp.name,
+      width: currentBmp.width,
+      height: currentBmp.height,
+      pixels: currentBmp.pixels,
+      palette: currentBmp.palette,
+      bgColor: currentBmp.bgColor,
+      lockMask: lockMask,
+      profile: document.getElementById('selProfile').value,
+      symmetry: Number(document.getElementById('selSym').value),
+      periodicInput: document.getElementById('chkPerIn').checked,
+      periodicOutput: document.getElementById('chkPerOut').checked,
+      groundColor: Number(document.getElementById('selGround').value),
+      autoCrop: document.getElementById('chkCrop').checked,
+      iterations: Number(document.getElementById('inIters').value),
+      rollouts: Number(document.getElementById('inRollouts').value),
+      minSize: Number(document.getElementById('inMinSize').value),
+      maxSize: Number(document.getElementById('inMaxSize').value),
+      maxDiffs: Number(document.getElementById('inMaxDiffs').value),
+      genW: Number(document.getElementById('inGenW').value),
+      genH: Number(document.getElementById('inGenH').value),
+      hostpoolDir: document.getElementById('inHostpool').value
+    };
+    const resp = await fetch('/api/compile-stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let finalData = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.type === 'progress') renderLiveProgress(msg);
+        else if (msg.type === 'done') finalData = msg.result;
+        else if (msg.type === 'error') throw new Error(msg.error);
+      }
+    }
+
+    if (!finalData) throw new Error('Stream ended without final compile result.');
+    progFill.style.width = '100%';
+    lastResult = finalData;
+    selCell = finalData.cells.reduce((a, b) => (!a || b.fitness > a.fitness ? b : a), null);
+    document.getElementById('status').textContent = `Done in ${finalData.elapsedSec}s! Filled ${finalData.filled}/${finalData.binsX*finalData.binsY} cells (${finalData.totalEvaluated} bitmaps).`;
+    document.getElementById('btnDownload').disabled = !selCell;
+    renderResult();
+    if (selCell) runReroll(true);
+  } catch (err) {
+    document.getElementById('status').textContent = 'Error: ' + err.message;
+  } finally {
+    wfcBg.setCompiling(false);
+    btn.disabled = false;
+    setTimeout(() => progWrap.classList.remove('active'), 650);
+  }
+};
+
+function pelagicColor(t) {
+  const stops = [
+    [5, 34, 61],     // deep abyssal navy
+    [8, 84, 125],    // ocean sapphire
+    [14, 148, 174],  // pelagic cyan
+    [45, 212, 191],  // electric aqua
+    [182, 247, 200]  // bioluminescent seafoam crest
+  ];
+  const u = Math.max(0, Math.min(1, t)) * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(u));
+  const f = u - i;
+  const a = stops[i], b = stops[i + 1];
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * f),
+    Math.round(a[1] + (b[1] - a[1]) * f),
+    Math.round(a[2] + (b[2] - a[2]) * f)
+  ];
+}
+
+function renderResult() {
+  const D = lastResult;
+  if (!D) return;
+  document.getElementById('emptyPrompt').style.display = 'none';
+  document.getElementById('resGrid').style.display = 'grid';
+  document.getElementById('axisHint').textContent = `X: ${D.axisXLabel} · Y: ${D.axisYLabel}`;
+  const map = new Map();
+  let minF = Infinity, maxF = -Infinity;
+  for (const c of D.cells) {
+    map.set(`${c.bx},${c.by}`, c);
+    if (c.fitness < minF) minF = c.fitness;
+    if (c.fitness > maxF) maxF = c.fitness;
+  }
+  const hm = document.getElementById('heatmap');
+  hm.style.gridTemplateColumns = `repeat(${D.binsX}, 1fr)`;
+  hm.innerHTML = '';
+  for (let by = D.binsY - 1; by >= 0; by--) {
+    for (let bx = 0; bx < D.binsX; bx++) {
+      const c = map.get(`${bx},${by}`);
+      const d = document.createElement('div');
+      if (!c) d.className = 'cell empty';
+      else {
+        const t = maxF > minF ? (c.fitness - minF) / (maxF - minF) : 1;
+        const [r, g, b] = pelagicColor(t);
+        d.className = 'cell' + (c === selCell ? ' selected' : '');
+        d.style.background = `rgb(${r},${g},${b})`;
+        d.style.color = t > 0.48 ? '#021216' : '#c8ecec';
+        d.textContent = Math.round(c.fitness);
+        d.onclick = () => { stopAnimations(); selCell = c; renderResult(); runReroll(true); };
+      }
+      hm.appendChild(d);
+    }
+  }
+  renderSelectedCell();
+}
+
+function drawMiniBmp(canvas, arr, orig, locks, pal, bw, bh) {
+  const px = Math.max(8, Math.min(14, Math.floor(135 / Math.max(bw, bh))));
+  canvas.width = bw * px; canvas.height = bh * px;
+  const ctx = canvas.getContext('2d');
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      const i = y * bw + x;
+      ctx.fillStyle = rgb(pal, arr[i]);
+      ctx.fillRect(x * px, y * px, px, px);
+      if (locks && locks[i]) {
+        ctx.strokeStyle = '#4ecdc4'; ctx.strokeRect(x * px + 1, y * px + 1, px - 2, px - 2);
+      }
+      if (orig && arr[i] !== orig[i]) {
+        ctx.strokeStyle = '#ff4824'; ctx.lineWidth = 2;
+        ctx.strokeRect(x * px + 1, y * px + 1, px - 2, px - 2); ctx.lineWidth = 1;
+      }
+    }
+  }
+}
+
+function drawMapCanvas(canvas, sample, pal, showNovel) {
+  if (!sample) { canvas.width = 1; canvas.height = 1; return; }
+  if (sample.kind === 'canyon') {
+    const tw = 8, th = 12;
+    canvas.width = sample.w * tw; canvas.height = sample.h * th;
+    const ctx = canvas.getContext('2d');
+    for (let y = 0; y < sample.h; y++) {
+      const r = sample.rows[y];
+      for (let x = 0; x < sample.w; x++) {
+        const ch = r[x], px = x * tw, py = y * th;
+        if (ch === '#' || ch === 'X') { ctx.fillStyle = '#5e4332'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#3d2a1f'; ctx.fillRect(px+1, py+2, tw-2, th-3); }
+        else if (ch === '.') { ctx.fillStyle = '#155352'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#b1c9c3'; ctx.fillRect(px+3, py+5, 2, 2); }
+        else if (ch === '~') { ctx.fillStyle = '#0048bd'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#0096ff'; ctx.fillRect(px+1, py+5, tw-2, 2); }
+        else { ctx.fillStyle = '#0f3b3a'; ctx.fillRect(px, py, tw, th); }
+      }
+    }
+  } else {
+    const px = 10;
+    canvas.width = sample.w * px; canvas.height = sample.h * px;
+    const ctx = canvas.getContext('2d');
+    for (let y = 0; y < sample.h; y++) {
+      for (let x = 0; x < sample.w; x++) {
+        const i = y * sample.w + x;
+        ctx.fillStyle = rgb(pal, sample.pixels[i]);
+        ctx.fillRect(x * px, y * px, px, px);
+        if (showNovel && sample.novel && sample.novel[i]) {
+          ctx.strokeStyle = '#ff4824';
+          ctx.strokeRect(x * px + 0.5, y * px + 0.5, px - 1, px - 1);
+        }
+      }
+    }
+  }
+}
+
+function renderSelectedCell() {
+  const D = lastResult;
+  if (!D || !selCell) return;
+  drawMiniBmp(document.getElementById('cOrigSmall'), D.original, null, D.lockMask, D.palette, D.bw, D.bh);
+  drawMiniBmp(document.getElementById('cSelSmall'), selCell.bitmap, D.original, D.lockMask, D.palette, D.bw, D.bh);
+  document.getElementById('selSmallTitle').textContent = `Solved (${selCell.diffs} px edited, ${selCell.patterns} patterns)`;
+
+  const keys = [
+    ['success_pct', 'Pass', '%'], ['connectivity_pct', 'Conn', '%'], ['playable_cov_pct', 'Playable', '%'],
+    ['clusters_in_range', 'In-Range', ''], ['motif_fidelity', 'Motif', ''], ['pattern_count', 'Patterns', ''], ['pixel_diffs', 'Diffs', 'px']
+  ];
+  document.getElementById('metrics').innerHTML = keys
+    .filter(([k]) => selCell.metrics[k] !== undefined)
+    .map(([k, l, u]) => `<span><span class="tk">${l}</span><span class="tv">${selCell.metrics[k]}${u}</span></span>`)
+    .join('<span class="sep">·</span>');
+
+  document.getElementById('beforeTitle').textContent = `Before · ${D.origSuccessPct}% pass`;
+  const rawAfterLbl = (selCell.samples[0]?.label || '').replace(/^Median (Dungeon|Collapse) \| /i, '').replace(/ \| /g, ' · ');
+  document.getElementById('afterTitle').textContent = rawAfterLbl ? `After · ${rawAfterLbl}` : 'After (Solved)';
+  drawMapCanvas(document.getElementById('cBefore'), D.beforeSample, D.palette, false);
+  if (!morphActive) {
+    drawMapCanvas(document.getElementById('cAfter'), selCell.samples[0], D.palette, document.getElementById('chkNovel').checked);
+  }
+  document.getElementById('btnRerollSolved').disabled = false;
+  document.getElementById('btnRerollOrig').disabled = false;
+  const isOpenSample = selCell.samples[0] && selCell.samples[0].kind === 'indexed';
+  document.getElementById('btnWatchCollapse').disabled = !isOpenSample;
+  document.getElementById('btnLivingMorph').disabled = !isOpenSample;
+  renderRerollGrid();
+}
+
+let lastReroll = null;
+function renderRerollGrid() {
+  const grid = document.getElementById('rerollGrid');
+  if (!lastResult || !lastReroll) { grid.innerHTML = ''; return; }
+  const showNovel = document.getElementById('chkNovel').checked;
+  grid.innerHTML = '';
+  for (const s of lastReroll.samples) {
+    const box = document.createElement('div');
+    box.style.background = '#070d10';
+    box.style.border = '1px solid #1d2f38';
+    box.style.borderRadius = '6px';
+    box.style.padding = '6px';
+    const t = document.createElement('div');
+    t.className = 'pane-title';
+    t.style.fontSize = '0.72rem';
+    t.textContent = s.label;
+    box.appendChild(t);
+    if (s.ok) {
+      const cv = document.createElement('canvas');
+      cv.style.width = '100%';
+      cv.style.height = 'auto';
+      drawMapCanvas(cv, s, lastResult.palette, showNovel && lastReroll.isSolved);
+      box.appendChild(cv);
+    } else {
+      const fail = document.createElement('div');
+      fail.style.color = 'var(--red)';
+      fail.style.padding = '22px 8px';
+      fail.style.textAlign = 'center';
+      fail.style.fontSize = '0.78rem';
+      fail.textContent = 'WFC Contradiction';
+      box.appendChild(fail);
+    }
+    grid.appendChild(box);
+  }
+}
+
+async function runReroll(useSolved) {
+  if (!lastResult || (useSolved && !selCell)) return;
+  const title = document.getElementById('rerollTitle');
+  title.textContent = `Rolling 4 fresh ${useSolved ? 'Solved' : 'Original'} seeds...`;
+  try {
+    const payload = {
+      width: lastResult.bw,
+      height: lastResult.bh,
+      pixels: useSolved ? selCell.bitmap : lastResult.original,
+      originalPixels: useSolved ? lastResult.original : null,
+      colorCount: lastResult.palette.length,
+      bgColor: lastResult.bgColor ?? 0,
+      profile: document.getElementById('selProfile').value,
+      symmetry: Number(document.getElementById('selSym').value),
+      periodicInput: document.getElementById('chkPerIn').checked,
+      periodicOutput: document.getElementById('chkPerOut').checked,
+      groundColor: Number(document.getElementById('selGround').value),
+      genW: Number(document.getElementById('inGenW').value),
+      genH: Number(document.getElementById('inGenH').value),
+      count: 4,
+      hostpoolDir: document.getElementById('inHostpool').value
+    };
+    const resp = await fetch('/api/reroll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const data = await resp.json();
+    if (data.error) throw new Error(data.error);
+    lastReroll = { ...data, isSolved: useSolved };
+    title.textContent = `Live 4× (${useSolved ? 'Solved' : 'Original'}) · ${data.passed}/${data.total} passed in ${data.elapsedMs} ms`;
+    renderRerollGrid();
+  } catch (err) {
+    title.textContent = 'Reroll error: ' + err.message;
+  }
+}
+
+document.getElementById('btnRerollSolved').onclick = () => runReroll(true);
+document.getElementById('btnRerollOrig').onclick = () => runReroll(false);
+
+document.getElementById('chkNovel').onchange = e => {
+  const lbl = document.getElementById('lblNovel');
+  lbl.classList.toggle('is-on', e.target.checked);
+  lbl.title = `Highlight unlocked 3×3 patterns (${e.target.checked ? 'On' : 'Off'})`;
+  renderSelectedCell();
+};
+document.getElementById('btnDownload').onclick = () => {
+  if (!lastResult || !selCell) return;
+  const D = lastResult;
+  const c = document.createElement('canvas');
+  c.width = D.bw; c.height = D.bh;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(D.bw, D.bh);
+  for (let i = 0; i < selCell.bitmap.length; i++) {
+    const col = D.palette[selCell.bitmap[i]] || [0,0,0];
+    img.data[i*4] = col[0]; img.data[i*4+1] = col[1]; img.data[i*4+2] = col[2]; img.data[i*4+3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const a = document.createElement('a');
+  a.download = `${D.name}_${D.profile}_solved.png`;
+  a.href = c.toDataURL('image/png');
+  a.click();
+};
+
+// ======================== WATCH COLLAPSE & LIVING MORPH ========================
+let traceTimer = null;
+let morphActive = false;
+let morphMap = null;
+let morphW = 0, morphH = 0;
+
+function stopAnimations() {
+  if (traceTimer) { clearInterval(traceTimer); traceTimer = null; }
+  morphActive = false;
+  const bm = document.getElementById('btnLivingMorph');
+  if (bm) { bm.classList.remove('active-toggle'); bm.textContent = '∞ Living Morph'; }
+}
+
+document.getElementById('btnWatchCollapse').onclick = async () => {
+  if (!lastResult || !selCell) return;
+  stopAnimations();
+  const title = document.getElementById('afterTitle');
+  title.textContent = 'Recording AC-4 collapse crystallization...';
+  try {
+    const payload = {
+      width: lastResult.bw,
+      height: lastResult.bh,
+      pixels: selCell.bitmap,
+      palette: lastResult.palette,
+      bgColor: lastResult.bgColor ?? 0,
+      symmetry: Number(document.getElementById('selSym').value),
+      periodicInput: document.getElementById('chkPerIn').checked,
+      periodicOutput: document.getElementById('chkPerOut').checked,
+      groundColor: Number(document.getElementById('selGround').value),
+      genW: Number(document.getElementById('inGenW').value),
+      genH: Number(document.getElementById('inGenH').value)
+    };
+    const resp = await fetch('/api/collapse-trace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const data = await resp.json();
+    if (data.error) throw new Error(data.error);
+
+    const frames = data.framesB64.map(b64 => {
+      const bin = atob(b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return arr;
+    });
+
+    const cv = document.getElementById('cAfter');
+    const px = 10;
+    cv.width = data.w * px;
+    cv.height = data.h * px;
+    const ctx = cv.getContext('2d');
+    let fi = 0;
+    traceTimer = setInterval(() => {
+      const rgbArr = frames[fi];
+      for (let y = 0; y < data.h; y++) {
+        for (let x = 0; x < data.w; x++) {
+          const o = (y * data.w + x) * 3;
+          ctx.fillStyle = `rgb(${rgbArr[o]},${rgbArr[o+1]},${rgbArr[o+2]})`;
+          ctx.fillRect(x * px, y * px, px, px);
+        }
+      }
+      title.textContent = `Crystallizing · step ${fi + 1}/${frames.length} (${data.elapsedMs} ms solve)`;
+      fi++;
+      if (fi >= frames.length) {
+        clearInterval(traceTimer);
+        traceTimer = null;
+        title.textContent = `Collapse Complete · ${frames.length} steps (${data.elapsedMs} ms)`;
+        morphMap = data.finalPixels; morphW = data.w; morphH = data.h;
+      }
+    }, 36);
+  } catch (err) {
+    title.textContent = 'Collapse trace error: ' + err.message;
+  }
+};
+
+async function tickLivingMorph() {
+  if (!morphActive || !lastResult || !selCell || !morphMap) return;
+  try {
+    const payload = {
+      width: lastResult.bw,
+      height: lastResult.bh,
+      samplePixels: selCell.bitmap,
+      originalSamplePixels: lastResult.original,
+      colorCount: lastResult.palette.length,
+      bgColor: lastResult.bgColor ?? 0,
+      symmetry: Number(document.getElementById('selSym').value),
+      periodicInput: document.getElementById('chkPerIn').checked,
+      periodicOutput: document.getElementById('chkPerOut').checked,
+      groundColor: Number(document.getElementById('selGround').value),
+      mapW: morphW,
+      mapH: morphH,
+      currentMap: morphMap
+    };
+    const resp = await fetch('/api/morph-step', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const data = await resp.json();
+    if (!morphActive) return;
+    if (data.ok && data.pixels) {
+      morphMap = data.pixels;
+      const cv = document.getElementById('cAfter');
+      drawMapCanvas(cv, { kind: 'indexed', w: morphW, h: morphH, pixels: morphMap, novel: data.novel }, lastResult.palette, document.getElementById('chkNovel').checked);
+      // Soft bioluminescent pulse around the newly re-collapsed patch!
+      const ctx = cv.getContext('2d');
+      const px = 10;
+      ctx.strokeStyle = 'rgba(156, 245, 197, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(data.px * px + 1, data.py * px + 1, data.pw * px - 2, data.ph * px - 2);
+      ctx.lineWidth = 1;
+      document.getElementById('afterTitle').textContent = `Living Morph · re-solved ${data.pw}×${data.ph} patch in ${data.elapsedMs} ms`;
+    }
+  } catch { }
+  if (morphActive) setTimeout(tickLivingMorph, 240);
+}
+
+document.getElementById('btnLivingMorph').onclick = () => {
+  if (!lastResult || !selCell || !selCell.samples[0] || selCell.samples[0].kind !== 'indexed') return;
+  if (morphActive) {
+    stopAnimations();
+    renderSelectedCell();
+    return;
+  }
+  stopAnimations();
+  morphActive = true;
+  const s0 = selCell.samples[0];
+  morphMap = s0.pixels.slice();
+  morphW = s0.w; morphH = s0.h;
+  const bm = document.getElementById('btnLivingMorph');
+  bm.classList.add('active-toggle');
+  bm.textContent = '■ Stop Morph';
+  tickLivingMorph();
+};
+
+// ======================== REAL WFC GULF STREAM CONTOUR BACKGROUND ========================
+const wfcBg = (() => {
+  const cv = document.getElementById('bgWfc');
+  const ctx = cv.getContext('2d');
+  const osReduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const savedMotion = localStorage.getItem('wfr_motion');
+  let motionEnabled = savedMotion !== null ? savedMotion === '1' : !osReduced;
+  let rafId = null;
+
+  // Coarse 16-tile socket-matched Ocean Current & Eddy WFC grid (bits: N=1, E=2, S=4, W=8)
+  const WFC_CELL = 132;
+  const WEIGHTS = [
+    0.75, 2.20, 2.20, 4.60,
+    2.20, 2.80, 4.60, 2.10,
+    2.20, 4.60, 3.00, 2.10,
+    4.60, 2.10, 2.10, 2.20
+  ];
+  const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0], OPP = [2, 3, 0, 1];
+  const COMPAT = Array.from({ length: 16 }, (_, t) =>
+    Array.from({ length: 4 }, (_, d) => {
+      const bit = (t >> d) & 1;
+      let m = 0;
+      for (let q = 0; q < 16; q++) if (((q >> OPP[d]) & 1) === bit) m |= (1 << q);
+      return m;
+    })
+  );
+  const POP = Array.from({ length: 16 }, (_, m) => {
+    let c = 0; for (let b = 0; b < 4; b++) if ((m >> b) & 1) c++; return c;
+  });
+
+  // Marching Squares edge lookup table (edges: 0=top, 1=right, 2=bottom, 3=left)
+  const MS_TABLE = [
+    [], [3, 2], [2, 1], [3, 1],
+    [0, 1], [3, 0, 2, 1], [0, 2], [3, 0],
+    [0, 3], [0, 2], [0, 1, 3, 2], [0, 1],
+    [3, 1], [2, 1], [3, 2], []
+  ];
+
+  // 5-band Gulf Stream contour palette (even, crisp 1px lines colored by local gradient / crowding!)
+  const BANDS = [
+    { col: 'rgba(24, 62, 134, 0.52)',  w: 0.90 }, // calm deep sapphire basin rings
+    { col: 'rgba(26, 114, 158, 0.64)', w: 1.00 }, // pelagic blue slopes
+    { col: 'rgba(42, 174, 170, 0.76)', w: 1.05 }, // ocean teal currents
+    { col: 'rgba(136, 224, 178, 0.85)', w: 1.15 }, // fast seafoam jet
+    { col: 'rgba(228, 238, 198, 0.92)', w: 1.25 }  // tightest Gulf Stream core crest
+  ];
+
+  let wCols = 0, wRows = 0, wN = 0;
+  let domains = new Uint16Array(0);
+  let collapsed = new Int8Array(0);
+  let signGrid = new Int8Array(0);
+
+  // Smooth scalar streamfunction grid for crisp Marching Squares contours
+  const NX = 84, NY = 48;
+  const curField = new Float32Array(NX * NY);
+  const tgtField = new Float32Array(NX * NY);
+  let targetDirty = true;
+  let compiling = false;
+  let sweepX = 0;
+  let idleTick = 0;
+  let time = 0;
+
+  function bitCount16(v) {
+    let c = 0; while (v) { v &= v - 1; c++; } return c;
+  }
+
+  function resize() {
+    cv.width = window.innerWidth;
+    cv.height = window.innerHeight;
+    wCols = Math.max(6, Math.ceil(cv.width / WFC_CELL) + 2);
+    wRows = Math.max(4, Math.ceil(cv.height / WFC_CELL) + 2);
+    wN = wCols * wRows;
+    domains = new Uint16Array(wN);
+    collapsed = new Int8Array(wN);
+    signGrid = new Int8Array(wN);
+    for (let i = 0; i < wN; i++) signGrid[i] = ((i * 11 + ((i / wCols) | 0) * 17) & 1) ? 1 : -1;
+    domains.fill(0xFFFF);
+    collapsed.fill(-1);
+    solveAllFast();
+    rebuildWfcScalarTarget();
+    curField.set(tgtField);
+    renderContours();
+  }
+
+  function propagate(queue) {
+    let head = 0;
+    while (head < queue.length) {
+      const i = queue[head++];
+      const dom = domains[i];
+      if (dom === 0) return false;
+      const x = i % wCols, y = (i / wCols) | 0;
+      for (let d = 0; d < 4; d++) {
+        const nx = x + DX[d], ny = y + DY[d];
+        if (nx < 0 || nx >= wCols || ny < 0 || ny >= wRows) continue;
+        const ni = ny * wCols + nx;
+        let allowed = 0, bits = dom;
+        while (bits) {
+          const lsb = bits & -bits;
+          allowed |= COMPAT[31 - Math.clz32(lsb)][d];
+          bits ^= lsb;
+        }
+        const nextDom = domains[ni] & allowed;
+        if (nextDom !== domains[ni]) {
+          domains[ni] = nextDom;
+          if (nextDom === 0) return false;
+          if (bitCount16(nextDom) === 1 && collapsed[ni] < 0) {
+            collapsed[ni] = 31 - Math.clz32(nextDom);
+            targetDirty = true;
+          }
+          queue.push(ni);
+        }
+      }
+    }
+    return true;
+  }
+
+  function stepOneWfc() {
+    let bestI = -1, bestE = 999;
+    for (let i = 0; i < wN; i++) {
+      if (collapsed[i] >= 0) continue;
+      const pc = bitCount16(domains[i]);
+      if (pc <= 1) {
+        if (pc === 1) { collapsed[i] = 31 - Math.clz32(domains[i]); targetDirty = true; }
+        else { domains[i] = 0xFFFF; }
+        continue;
+      }
+      const ent = pc + Math.random() * 0.35;
+      if (ent < bestE) { bestE = ent; bestI = i; }
+    }
+    if (bestI < 0) return false;
+
+    let totalW = 0, bits = domains[bestI];
+    while (bits) { const lsb = bits & -bits; totalW += WEIGHTS[31 - Math.clz32(lsb)]; bits ^= lsb; }
+    let pick = Math.random() * totalW, chosen = 0;
+    bits = domains[bestI];
+    while (bits) {
+      const lsb = bits & -bits;
+      const t = 31 - Math.clz32(lsb);
+      pick -= WEIGHTS[t];
+      if (pick <= 0) { chosen = t; break; }
+      bits ^= lsb;
+    }
+    domains[bestI] = (1 << chosen);
+    collapsed[bestI] = chosen;
+    targetDirty = true;
+    if (!propagate([bestI])) {
+      const bx = bestI % wCols, by = (bestI / wCols) | 0;
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = bx + dx, ny = by + dy;
+          if (nx >= 0 && nx < wCols && ny >= 0 && ny < wRows) {
+            const ni = ny * wCols + nx;
+            domains[ni] = 0xFFFF; collapsed[ni] = -1;
+          }
+        }
+    }
+    return true;
+  }
+
+  function solveAllFast() {
+    let guard = wN * 2;
+    while (guard-- > 0 && stepOneWfc()) {}
+  }
+
+  function dissolvePatch(cx, cy, rad) {
+    const boundary = [];
+    for (let y = Math.max(0, cy - rad - 1); y <= Math.min(wRows - 1, cy + rad + 1); y++) {
+      for (let x = Math.max(0, cx - rad - 1); x <= Math.min(wCols - 1, cx + rad + 1); x++) {
+        const dist = Math.hypot(x - cx, y - cy);
+        const i = y * wCols + x;
+        if (dist <= rad) {
+          domains[i] = 0xFFFF;
+          collapsed[i] = -1;
+          // Flip ring polarity occasionally so new warm/cold eddies bud off naturally!
+          if (Math.random() < 0.35) signGrid[i] = -signGrid[i];
+          targetDirty = true;
+        } else if (dist <= rad + 1.5 && collapsed[i] >= 0) {
+          boundary.push(i);
+        }
+      }
+    }
+    propagate(boundary);
+  }
+
+  // Convert the real WFC-solved tile grid into a smooth geostrophic streamfunction heightfield
+  function rebuildWfcScalarTarget() {
+    targetDirty = false;
+    // Collect active WFC vortex rings & current ridges
+    const features = [];
+    for (let wy = 0; wy < wRows; wy++) {
+      for (let wx = 0; wx < wCols; wx++) {
+        const i = wy * wCols + wx;
+        const mask = collapsed[i];
+        const u = (wx + 0.5) / wCols;
+        const v = (wy + 0.5) / wRows;
+        if (mask < 0) {
+          features.push({ u, v, amp: 0.72 * signGrid[i], invR2: 95 });
+        } else {
+          const pc = POP[mask];
+          if (pc === 1 || pc === 4) {
+            // Warm-core or cold-core Gulf Stream eddy ring!
+            features.push({ u, v, amp: (pc === 4 ? 1.15 : 0.88) * signGrid[i], invR2: pc === 4 ? 115 : 145 });
+          } else if (pc === 2 && mask !== 5 && mask !== 10) {
+            // Sweeping meander lobe
+            features.push({ u, v, amp: 0.44 * signGrid[i], invR2: 75 });
+          } else if (pc === 3) {
+            features.push({ u, v, amp: 0.55 * signGrid[i], invR2: 90 });
+          }
+        }
+      }
+    }
+
+    for (let gy = 0; gy < NY; gy++) {
+      const v = gy / (NY - 1);
+      for (let gx = 0; gx < NX; gx++) {
+        const u = gx / (NX - 1);
+        // Meandering diagonal Gulf Stream jet (bottom-left -> top-right) where contour lines crowd tightly!
+        const meander = 0.085 * Math.sin(u * 9.5 + 0.8) + 0.045 * Math.sin(u * 18.0 - 1.2);
+        const jetDist = (v - (0.76 - 0.56 * u + meander)) * 5.8;
+        let psi = Math.tanh(jetDist) * 1.45;
+
+        // Add all real WFC-solved eddy rings & current lobes
+        for (let f = 0; f < features.length; f++) {
+          const ft = features[f];
+          const du = u - ft.u;
+          const dv = (v - ft.v) * 0.62;
+          const d2 = du * du + dv * dv;
+          if (d2 < 0.09) psi += ft.amp * Math.exp(-d2 * ft.invR2);
+        }
+        tgtField[gy * NX + gx] = psi;
+      }
+    }
+  }
+
+  function renderContours() {
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    const sx = cv.width / (NX - 1);
+    const sy = cv.height / (NY - 1);
+
+    // Subtle slow meandering phase wave so contours breathe serenely even while idle
+    const breathe = Math.sin(time * 0.55) * 0.14;
+    const shift = Math.cos(time * 0.32) * 0.10;
+
+    // 5 batched segment lists (one per gradient-crowding color band -> just 5 crisp stroke calls!)
+    const segs = [[], [], [], [], []];
+    const numLevels = 19;
+    const minL = -2.15, maxL = 2.15;
+
+    for (let gy = 0; gy < NY - 1; gy++) {
+      const row0 = gy * NX, row1 = row0 + NX;
+      const v = gy / (NY - 1);
+      for (let gx = 0; gx < NX - 1; gx++) {
+        const u = gx / (NX - 1);
+        const drift = breathe * Math.sin(u * 6.5 + time * 0.4) + shift * Math.cos(v * 5.0 - time * 0.3);
+        const v0 = curField[row0 + gx] + drift;
+        const v1 = curField[row0 + gx + 1] + drift;
+        const v2 = curField[row1 + gx + 1] + drift;
+        const v3 = curField[row1 + gx] + drift;
+
+        const cMin = Math.min(v0, v1, v2, v3);
+        const cMax = Math.max(v0, v1, v2, v3);
+        if (cMax < minL || cMin > maxL) continue;
+
+        // Local gradient magnitude == contour crowding == current speed!
+        const dfx = (v1 + v2 - v0 - v3) * 0.5;
+        const dfy = (v3 + v2 - v0 - v1) * 0.5;
+        const grad = Math.hypot(dfx, dfy);
+        const normGrad = Math.min(1, grad * (compiling ? 4.3 : 3.6));
+        const band = normGrad < 0.22 ? 0 : normGrad < 0.42 ? 1 : normGrad < 0.64 ? 2 : normGrad < 0.82 ? 3 : 4;
+        const out = segs[band];
+
+        const x0 = gx * sx, y0 = gy * sy;
+        const lStart = Math.max(0, Math.floor(((cMin - minL) / (maxL - minL)) * numLevels));
+        const lEnd = Math.min(numLevels, Math.ceil(((cMax - minL) / (maxL - minL)) * numLevels));
+
+        for (let li = lStart; li <= lEnd; li++) {
+          const lv = minL + (li / numLevels) * (maxL - minL);
+          const idx = (v0 >= lv ? 8 : 0) | (v1 >= lv ? 4 : 0) | (v2 >= lv ? 2 : 0) | (v3 >= lv ? 1 : 0);
+          const edges = MS_TABLE[idx];
+          if (edges.length === 0) continue;
+
+          for (let e = 0; e < edges.length; e += 2) {
+            let ax, ay, bx, by;
+            const eA = edges[e], eB = edges[e + 1];
+
+            if (eA === 0) { const t = (lv - v0) / (v1 - v0 || 1e-6); ax = x0 + t * sx; ay = y0; }
+            else if (eA === 1) { const t = (lv - v1) / (v2 - v1 || 1e-6); ax = x0 + sx; ay = y0 + t * sy; }
+            else if (eA === 2) { const t = (lv - v3) / (v2 - v3 || 1e-6); ax = x0 + t * sx; ay = y0 + sy; }
+            else { const t = (lv - v0) / (v3 - v0 || 1e-6); ax = x0; ay = y0 + t * sy; }
+
+            if (eB === 0) { const t = (lv - v0) / (v1 - v0 || 1e-6); bx = x0 + t * sx; by = y0; }
+            else if (eB === 1) { const t = (lv - v1) / (v2 - v1 || 1e-6); bx = x0 + sx; by = y0 + t * sy; }
+            else if (eB === 2) { const t = (lv - v3) / (v2 - v3 || 1e-6); bx = x0 + t * sx; by = y0 + sy; }
+            else { const t = (lv - v0) / (v3 - v0 || 1e-6); bx = x0; by = y0 + t * sy; }
+
+            out.push(ax, ay, bx, by);
+          }
+        }
+      }
+    }
+
+    ctx.lineCap = 'round';
+    for (let b = 0; b < 5; b++) {
+      const arr = segs[b];
+      if (arr.length === 0) continue;
+      ctx.strokeStyle = BANDS[b].col;
+      ctx.lineWidth = BANDS[b].w;
+      ctx.beginPath();
+      for (let i = 0; i < arr.length; i += 4) {
+        ctx.moveTo(arr[i], arr[i + 1]);
+        ctx.lineTo(arr[i + 2], arr[i + 3]);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function frame() {
+    rafId = null;
+    if (!motionEnabled) return;
+    time += compiling ? 0.020 : 0.0045;
+
+    if (compiling) {
+      if (Math.random() < 0.14) {
+        sweepX = (sweepX + 1) % Math.max(1, wCols);
+        dissolvePatch(sweepX, Math.floor(Math.random() * wRows), 1.8);
+      }
+      stepOneWfc();
+      stepOneWfc();
+    } else {
+      stepOneWfc();
+      idleTick++;
+      if (idleTick > 420) {
+        idleTick = 0;
+        dissolvePatch(Math.floor(Math.random() * wCols), Math.floor(Math.random() * wRows), 1.4);
+      }
+    }
+
+    if (targetDirty) rebuildWfcScalarTarget();
+
+    // Silky-slow interpolation toward WFC target heightfield -> serene, majestic eddy morphing!
+    const lerp = compiling ? 0.042 : 0.008;
+    for (let i = 0; i < curField.length; i++) {
+      curField[i] += (tgtField[i] - curField[i]) * lerp;
+    }
+
+    renderContours();
+    rafId = requestAnimationFrame(frame);
+  }
+
+  function syncMotionBtn() {
+    const b = document.getElementById('btnMotion');
+    if (!b) return;
+    b.classList.toggle('is-on', motionEnabled);
+    b.title = motionEnabled ? 'Background motion: On' : 'Background motion: Off';
+  }
+
+  window.addEventListener('resize', resize);
+  resize();
+  syncMotionBtn();
+  if (motionEnabled) rafId = requestAnimationFrame(frame);
+
+  document.getElementById('btnMotion').onclick = () => {
+    motionEnabled = !motionEnabled;
+    localStorage.setItem('wfr_motion', motionEnabled ? '1' : '0');
+    syncMotionBtn();
+    if (motionEnabled) {
+      if (!rafId) rafId = requestAnimationFrame(frame);
+    } else {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+      renderContours(); // Freeze cleanly as a static cartographic chart
+    }
+  };
+
+  return {
+    setCompiling(active) {
+      compiling = !!active;
+      cv.classList.toggle('compiling', compiling && motionEnabled);
+      if (!motionEnabled) return;
+      if (compiling) {
+        dissolvePatch(Math.floor(wCols * 0.35), Math.floor(wRows * 0.50), 2.2);
+        dissolvePatch(Math.floor(wCols * 0.72), Math.floor(wRows * 0.45), 2.2);
+      } else {
+        solveAllFast();
+        rebuildWfcScalarTarget();
+      }
+    }
+  };
+})();
+
+initExamples();
+</script>
+</body>
+</html>
+""";
+}
