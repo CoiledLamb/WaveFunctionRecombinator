@@ -148,6 +148,14 @@ public static class WfrWebServer
             string path = ctx.Request.Url?.AbsolutePath ?? "/";
             string method = ctx.Request.HttpMethod.ToUpperInvariant();
 
+            // Browsers attach Origin to every cross-site POST. Without this check any web page the
+            // user has open could drive the solver (or point HostpoolDir at a folder) blind.
+            if (method != "GET" && !IsLocalOrigin(ctx.Request.Headers["Origin"]))
+            {
+                WriteJson(ctx.Response, 403, new { error = "Cross-origin requests are not allowed." });
+                return;
+            }
+
             if (method == "GET" && path == "/")
             {
                 int defIters = Environment.ProcessorCount >= 16 ? 640 : (Environment.ProcessorCount >= 8 ? 384 : 256);
@@ -202,26 +210,17 @@ public static class WfrWebServer
             {
                 using var ms = new MemoryStream();
                 ctx.Request.InputStream.CopyTo(ms);
-                string tmp = Path.Combine(Path.GetTempPath(), $"wfr_upload_{Guid.NewGuid():N}.png");
-                try
+                string name = Path.GetFileNameWithoutExtension(ctx.Request.QueryString["name"] ?? "uploaded");
+                var bmp = PngDecoder.LoadIndexedPng(ms.ToArray(), name, autoCropBorder: false, maxColors: 16);
+                WriteJson(ctx.Response, 200, new
                 {
-                    File.WriteAllBytes(tmp, ms.ToArray());
-                    var bmp = PngDecoder.LoadIndexedPng(tmp, autoCropBorder: false, maxColors: 16);
-                    string reqName = ctx.Request.QueryString["name"] ?? "uploaded";
-                    WriteJson(ctx.Response, 200, new
-                    {
-                        name = Path.GetFileNameWithoutExtension(reqName),
-                        width = bmp.Width,
-                        height = bmp.Height,
-                        pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
-                        palette = bmp.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
-                        bgColor = (int)bmp.BackgroundColorIndex
-                    });
-                }
-                finally
-                {
-                    if (File.Exists(tmp)) File.Delete(tmp);
-                }
+                    name,
+                    width = bmp.Width,
+                    height = bmp.Height,
+                    pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
+                    palette = bmp.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
+                    bgColor = (int)bmp.BackgroundColorIndex
+                });
                 return;
             }
 
@@ -232,8 +231,8 @@ public static class WfrWebServer
                     ?? throw new InvalidDataException("Invalid collapse-trace request.");
 
                 var sw = Stopwatch.StartNew();
-                var pixels = req.Pixels.Select(v => (byte)v).ToArray();
-                var pal = req.Palette.Select(c => new PngRenderer.Rgba((byte)c[0], (byte)c[1], (byte)c[2])).ToArray();
+                var pal = ToValidatedPalette(req.Palette);
+                var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, pal.Length, req.BgColor, "pixels");
                 var model = OverlappingModel3x3.Compile(
                     pixels, req.Width, req.Height, pal.Length, (byte)req.BgColor,
                     periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: false)
@@ -278,12 +277,10 @@ public static class WfrWebServer
                     ?? throw new InvalidDataException("Invalid morph-step request.");
 
                 var sw = Stopwatch.StartNew();
-                var samplePx = req.SamplePixels.Select(v => (byte)v).ToArray();
-                var curMap = req.CurrentMap.Select(v => (byte)v).ToArray();
+                var samplePx = ToValidatedBitmap(req.SamplePixels, req.Width, req.Height, req.ColorCount, req.BgColor, "samplePixels");
                 int mw = Math.Clamp(req.MapW, 12, 96);
                 int mh = Math.Clamp(req.MapH, 12, 64);
-                if (curMap.Length != mw * mh)
-                    throw new InvalidDataException("CurrentMap length does not match MapW*MapH.");
+                var curMap = ToValidatedBitmap(req.CurrentMap, mw, mh, req.ColorCount, req.BgColor, "currentMap");
 
                 var model = OverlappingModel3x3.Compile(
                     samplePx, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
@@ -345,7 +342,7 @@ public static class WfrWebServer
                     ?? throw new InvalidDataException("Invalid reroll request JSON.");
 
                 var sw = Stopwatch.StartNew();
-                var pixels = req.Pixels.Select(v => (byte)v).ToArray();
+                var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, req.ColorCount, req.BgColor, "pixels");
                 int count = Math.Clamp(req.Count, 1, 8);
                 bool isCanyon = req.Profile.Equals("warren", StringComparison.OrdinalIgnoreCase);
                 bool isWallRim = req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase)
@@ -463,8 +460,8 @@ public static class WfrWebServer
                         {
                             string? hp = !string.IsNullOrWhiteSpace(req.HostpoolDir) ? req.HostpoolDir : defaultHostpool;
                             var cs = !string.IsNullOrWhiteSpace(hp) && Directory.Exists(hp)
-                                ? QudMapLoader.LoadQudHostPool(hp, maxCount: 1, minCarvable: 400)
-                                : QudMapLoader.GenerateQudCanyonSuite(count: 1, width: 80, height: 25);
+                                ? QudMapLoader.LoadQudHostPool(hp, maxCount: 6, minCarvable: 400)
+                                : QudMapLoader.GenerateQudCanyonSuite(count: 6, width: 80, height: 25);
                             if (cs.Length > 0) previewMask = cs[0];
                         }
 
@@ -532,14 +529,65 @@ public static class WfrWebServer
         }
         catch (Exception ex)
         {
-            try { WriteJson(ctx.Response, 500, new { error = ex.Message }); } catch { }
+            int status = ex is InvalidDataException or ArgumentException or JsonException or NotSupportedException ? 400 : 500;
+            try { WriteJson(ctx.Response, status, new { error = ex.Message }); } catch { }
         }
+    }
+
+    private const int MaxSamplePixels = 1 << 20;
+
+    private static bool IsLocalOrigin(string? origin)
+    {
+        if (string.IsNullOrEmpty(origin)) return true; // non-browser client (curl, scripts)
+        return Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.IsLoopback;
+    }
+
+    /// <summary>
+    /// Checks a request bitmap against its declared size and color count before it reaches the
+    /// solver, which indexes by width/height and packs color indices into 4 bits.
+    /// </summary>
+    private static byte[] ToValidatedBitmap(int[]? values, int width, int height, int colorCount, int bgColor, string field)
+    {
+        if (width < 1 || height < 1 || (long)width * height > MaxSamplePixels)
+            throw new InvalidDataException($"Bitmap size {width}x{height} is out of range.");
+        if (colorCount < 2 || colorCount > 16)
+            throw new InvalidDataException($"Color count {colorCount} is out of range (2..16).");
+        if ((uint)bgColor >= (uint)colorCount)
+            throw new InvalidDataException($"Background color {bgColor} is not one of the {colorCount} colors.");
+        if (values is null || values.Length != width * height)
+            throw new InvalidDataException($"'{field}' has {values?.Length ?? 0} entries, expected {width}x{height} = {width * height}.");
+
+        var px = new byte[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            int v = values[i];
+            if ((uint)v >= (uint)colorCount)
+                throw new InvalidDataException($"'{field}'[{i}] = {v} is not one of the {colorCount} colors.");
+            px[i] = (byte)v;
+        }
+        return px;
+    }
+
+    private static PngRenderer.Rgba[] ToValidatedPalette(int[][]? palette)
+    {
+        if (palette is null || palette.Length < 2 || palette.Length > 16)
+            throw new InvalidDataException($"Palette has {palette?.Length ?? 0} colors, expected 2..16.");
+
+        var result = new PngRenderer.Rgba[palette.Length];
+        for (int i = 0; i < palette.Length; i++)
+        {
+            var c = palette[i];
+            if (c is null || c.Length < 3)
+                throw new InvalidDataException($"Palette entry {i} must be [r, g, b].");
+            result[i] = new PngRenderer.Rgba((byte)Math.Clamp(c[0], 0, 255), (byte)Math.Clamp(c[1], 0, 255), (byte)Math.Clamp(c[2], 0, 255));
+        }
+        return result;
     }
 
     private static object ExecuteCompile(CompileRequestDto req, string? defaultHostpool, Action<WfrProgressSnapshot>? onProgress)
     {
-        var palette = req.Palette.Select(c => new PngRenderer.Rgba((byte)c[0], (byte)c[1], (byte)c[2])).ToArray();
-        var pixels = req.Pixels.Select(v => (byte)v).ToArray();
+        var palette = ToValidatedPalette(req.Palette);
+        var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, palette.Length, req.BgColor, "pixels");
         var bmp = new IndexedBitmap(req.Name, req.Width, req.Height, pixels, palette, (byte)req.BgColor);
 
         var profile = ProfileLibrary.Resolve(
@@ -750,7 +798,10 @@ public static class WfrWebServer
                         bgColor = (int)bmp.BackgroundColorIndex
                     });
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"  [ui] Skipped {Path.GetFileName(file)}: {ex.Message}");
+                }
             }
         }
 
@@ -790,7 +841,10 @@ public static class WfrWebServer
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"  [ui] Ignoring {manifestPath}: {ex.Message}");
+            }
         }
 
         if (orderedFiles.Count == 0)
@@ -824,7 +878,10 @@ public static class WfrWebServer
                     bgColor = (int)bmp.BackgroundColorIndex
                 });
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"  [ui] Skipped {Path.GetFileName(file)}: {ex.Message}");
+            }
         }
 
         return list;

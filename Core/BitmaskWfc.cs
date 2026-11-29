@@ -200,7 +200,8 @@ public static class BitmaskWfc
 
         if (stackTop > 0)
         {
-            var fail = Propagate(wave, stack, ref stackTop, adjacency, width, height, periodic);
+            var fail = Propagate(wave, ref stack, ref stackTop, adjacency, width, height, periodic);
+            ws.Stack = stack;
             if (fail is not null)
                 return new WfcResult(false, width, height, copyOutput ? new int[n] : ws.Output, fail);
         }
@@ -306,7 +307,8 @@ public static class BitmaskWfc
             stackTop = 0;
             stack[stackTop++] = bestIdx;
 
-            var failure = Propagate(wave, stack, ref stackTop, adjacency, width, height, periodic);
+            var failure = Propagate(wave, ref stack, ref stackTop, adjacency, width, height, periodic);
+            ws.Stack = stack;
             if (failure is not null)
                 return new WfcResult(false, width, height, copyOutput ? new int[n] : ws.Output, failure);
         }
@@ -321,7 +323,7 @@ public static class BitmaskWfc
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ContradictionInfo? Propagate(
         UInt128[] wave,
-        int[] stack,
+        ref int[] stack,
         ref int stackTop,
         UInt128[] adjacency,
         int width,
@@ -384,8 +386,12 @@ public static class BitmaskWfc
                         int b = TrailingZeroCount(curNeighbor);
                         return new ContradictionInfo(nx, ny, a, b, d);
                     }
-                    if (stackTop < stack.Length)
-                        stack[stackTop++] = nIdx;
+                    // A cell is re-queued every time its domain shrinks, so the queue can outgrow
+                    // its initial size. Grow it: dropping the entry would skip propagation and
+                    // let an adjacency violation through silently.
+                    if (stackTop == stack.Length)
+                        Array.Resize(ref stack, Math.Max(16, stack.Length * 2));
+                    stack[stackTop++] = nIdx;
                 }
             }
         }
@@ -415,7 +421,7 @@ public static class BitmaskWfc
         int stackTop = 0;
         for (int i = 0; i < n; i++) stack[stackTop++] = i;
 
-        var firstFail = Propagate(initial, stack, ref stackTop, adjacency, width, height, periodic);
+        var firstFail = Propagate(initial, ref stack, ref stackTop, adjacency, width, height, periodic);
         if (firstFail is not null)
             return (false, null, firstFail);
 
@@ -451,7 +457,7 @@ public static class BitmaskWfc
                 clone[pick] = UInt128.One << t;
                 int top = 0;
                 stack[top++] = pick;
-                var fail = Propagate(clone, stack, ref top, adjacency, width, height, periodic);
+                var fail = Propagate(clone, ref stack, ref top, adjacency, width, height, periodic);
                 if (fail is null)
                 {
                     if (Search(clone))

@@ -290,8 +290,12 @@ public sealed class OverlappingWorkspace
 
         int needAlive = activeCount * words;
         if (Alive.Length < needAlive)
-        {
             Alive = new ulong[Math.Max(needAlive, gridSize * 16)];
+
+        // Per-cell buffers are sized by the grid, independently of Alive: a reused workspace can
+        // already hold a large enough Alive (small pattern set) while the grid itself has grown.
+        if (Pops.Length < gridSize)
+        {
             Pops = new int[gridSize];
             SumW = new double[gridSize];
             SumWLogW = new double[gridSize];
