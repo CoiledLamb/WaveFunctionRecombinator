@@ -26,7 +26,15 @@ Authoring `N=3` Overlapping Wave Function Collapse (WFC) sample bitmaps by hand 
 - **5 Built-in Scoring Profiles (+ Custom JSON):** `repair`, `clusters`, `network`, `dungeon` (wall-rim rooms & corridors), and `warren` (masked canyon carving).
 - **Live Streaming Compilation:** Watch the pelagic MAP-Elites heatmap, best edited bitmap, and freshly collapsed preview evolve batch-by-batch in real time.
 - **39 Hand-Crafted Wall-Rim Dungeon Presets + Composer:** Browse categorized room clusters, corridor junctions, paired rooms, chambers, and loop rings—or multi-select and pack any mix into a custom composite sample.
-- **Interactive WFC Workbench:** Instant **Live 4× Consistency Check**, **`▶ Watch Collapse`** superposition crystallization playback, **`∞ Living Morph`** live patch resampling, and one-click **1:1 exact-palette PNG export**.
+- **Interactive WFC Workbench:** Instant **Live 4× Consistency Check**, **`▶ Watch Collapse`** superposition crystallization playback, **`∞ Living Morph`** live patch resampling, and one-click **1:1 exact-palette PNG export** for solved inputs, composed samples, and generated maps.
+
+## How It Works
+
+Under the hood, WFR runs a tight three-step evolutionary loop across all your CPU threads:
+
+1. **Mutate:** Copies your input sprite (skipping any cyan-locked pixels) and tries simple targeted edits—flipping a pixel, copying a `3×3` patch from elsewhere in the image, or punching a clean doorway.
+2. **Stress-test with AC-4 WFC:** Extracts every `3×3` pattern from that edited sprite and rolls a batch of fast Wave Function Collapse maps on random seeds, scoring pass rate, connectivity, room/island sizes, and fidelity to your original art.
+3. **Sort with MAP-Elites:** Places the edited sprite into a clickable 2D grid indexed by two traits (such as floor coverage vs. connectivity). If it outscores whatever is currently in that slot, it takes over—and future batches mutate from the winners already on the grid. Because **MAP-Elites** is a quality-diversity algorithm, you get a whole clickable palette of distinct working variations rather than just one "best" answer.
 
 ---
 
