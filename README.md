@@ -88,6 +88,7 @@ Run `dotnet run -c Release -- help` for all CLI flags (`--sym 1|2|4|8`, `--perio
 
 ## Credits & Licenses
 
+- **Development Note:** Built collaboratively with an AI coding assistant as an experimental procedural generation studio; the 39 warren presets, visual direction, and UX iteration are human-authored.
 - **Code & 39 Warren Snippets:** MIT License (see [LICENSE](LICENSE)).
 - **Wave Emblem & Medallion:** Public-domain book illustrations sourced from [Inside Out Library](https://insideoutlibrary.com/).
 - **Color Scheme & UI Inspiration:** Inspired by Alistair Roberts' [*Blackbody*](https://alistair-roberts.co.uk/blackbody) oceanographic visualizations.
