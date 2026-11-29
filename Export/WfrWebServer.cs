@@ -1434,8 +1434,18 @@ let paintVal = true;
 let lastResult = null;
 let selCell = null;
 
+function displayPalette(pal) {
+  // Theme-match pure 3-color grayscale dungeon bitmaps to Abyssal / Cyan / Sea-Ivory for preview clarity
+  // (1:1 PNG downloads always export the exact original RGB palette!)
+  if (pal && pal.length === 3 && pal.every(c => Math.abs(c[0] - c[1]) <= 4 && Math.abs(c[1] - c[2]) <= 4)) {
+    return [[3, 12, 20], [14, 88, 112], [234, 225, 202]];
+  }
+  return pal;
+}
+
 function rgb(pal, idx) {
-  const c = pal[idx] || [255, 0, 255];
+  const dp = displayPalette(pal);
+  const c = (dp && dp[idx]) || [255, 0, 255];
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
@@ -2113,7 +2123,7 @@ document.getElementById('btnWatchCollapse').onclick = async () => {
       width: lastResult.bw,
       height: lastResult.bh,
       pixels: selCell.bitmap,
-      palette: lastResult.palette,
+      palette: displayPalette(lastResult.palette),
       bgColor: lastResult.bgColor ?? 0,
       symmetry: Number(document.getElementById('selSym').value),
       periodicInput: document.getElementById('chkPerIn').checked,

@@ -644,7 +644,7 @@ public static class OverlappingWfcSolver
         }
 
         if (traceRgbFrames is not null && tracePalette is not null)
-            traceRgbFrames.Add(CaptureSuperpositionRgb(model, alive, activeN, gridN, a2g, words, tracePalette));
+            traceRgbFrames.Add(CaptureSuperpositionRgb(model, alive, pops, activeN, gridN, a2g, words, tracePalette));
 
         var uncol = ws.Uncollapsed;
         int uncolCount = 0;
@@ -755,11 +755,11 @@ public static class OverlappingWfcSolver
 
             observeSteps++;
             if (traceRgbFrames is not null && tracePalette is not null && (observeSteps % traceStride == 0))
-                traceRgbFrames.Add(CaptureSuperpositionRgb(model, alive, activeN, gridN, a2g, words, tracePalette));
+                traceRgbFrames.Add(CaptureSuperpositionRgb(model, alive, pops, activeN, gridN, a2g, words, tracePalette));
         }
 
         if (traceRgbFrames is not null && tracePalette is not null)
-            traceRgbFrames.Add(CaptureSuperpositionRgb(model, alive, activeN, gridN, a2g, words, tracePalette));
+            traceRgbFrames.Add(CaptureSuperpositionRgb(model, alive, pops, activeN, gridN, a2g, words, tracePalette));
 
         symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
         Array.Fill(symbols, model.BackgroundColor, 0, gridN);
@@ -780,6 +780,7 @@ public static class OverlappingWfcSolver
     private static byte[] CaptureSuperpositionRgb(
         OverlappingModel3x3 model,
         ulong[] alive,
+        int[] pops,
         int activeN,
         int gridN,
         int[] a2g,
@@ -787,6 +788,7 @@ public static class OverlappingWfcSolver
         PngRenderer.Rgba[] palette)
     {
         var rgb = new byte[gridN * 3];
+        double invMaxPop = 1.0 / Math.Max(1, model.PatternCount);
         for (int ai = 0; ai < activeN; ai++)
         {
             int aOff = ai * words;
@@ -811,9 +813,23 @@ public static class OverlappingWfcSolver
             int di = a2g[ai] * 3;
             if (sw > 1e-9)
             {
-                rgb[di] = (byte)Math.Clamp((int)Math.Round(sr / sw), 0, 255);
-                rgb[di + 1] = (byte)Math.Clamp((int)Math.Round(sg / sw), 0, 255);
-                rgb[di + 2] = (byte)Math.Clamp((int)Math.Round(sb / sw), 0, 255);
+                double r = sr / sw, g = sg / sw, b = sb / sw;
+                if (pops[ai] > 1)
+                {
+                    // Uncollapsed superposition cell: cool abyssal pelagic shimmer brightening near crystallization frontier
+                    double ent = Math.Clamp(pops[ai] * invMaxPop, 0.0, 1.0);
+                    double frontier = 1.0 - ent; // 0 = deep unresolved, 1 = about to collapse!
+                    double tr = 5 + frontier * 76;
+                    double tg = 32 + frontier * 168;
+                    double tb = 52 + frontier * 138;
+                    double mix = 0.72 - frontier * 0.14;
+                    r = r * (1.0 - mix) + tr * mix;
+                    g = g * (1.0 - mix) + tg * mix;
+                    b = b * (1.0 - mix) + tb * mix;
+                }
+                rgb[di] = (byte)Math.Clamp((int)Math.Round(r), 0, 255);
+                rgb[di + 1] = (byte)Math.Clamp((int)Math.Round(g), 0, 255);
+                rgb[di + 2] = (byte)Math.Clamp((int)Math.Round(b), 0, 255);
             }
         }
         return rgb;
