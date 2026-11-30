@@ -421,6 +421,25 @@ if (mode == "recombine-canyon")
     return (profile, bmp, lockMask, canyons);
 }
 
+if (mode == "claimcheck")
+{
+    var (profile, bmp, lockMask, canyons) = PrepareCompile("claimcheck");
+    int truthRolls = int.Parse(GetArg(args, "--truth") ?? "300");
+    ClaimProbe.Enabled = true;
+    ClaimProbe.AbortAt = int.Parse(GetArg(args, "--abort-at") ?? "0");
+    ClaimProbe.AbortBreach = args.Contains("--abort-breach");
+    ClaimProbe.Crn = args.Contains("--crn");
+    Console.WriteLine($"=== CLAIMCHECK | {profile.Name} | abort-at={ClaimProbe.AbortAt} abort-breach={ClaimProbe.AbortBreach} crn={ClaimProbe.Crn} | {Environment.ProcessorCount} threads ===");
+    long pause0 = (long)GC.GetTotalPauseDuration().TotalMilliseconds, alloc0 = GC.GetTotalAllocatedBytes();
+    var totalSw = System.Diagnostics.Stopwatch.StartNew();
+    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true, confirmRollouts: confirmRolls, auditRollouts: auditRolls);
+    double runSec = totalSw.Elapsed.TotalSeconds;
+    long pause = (long)GC.GetTotalPauseDuration().TotalMilliseconds - pause0, alloc = GC.GetTotalAllocatedBytes() - alloc0;
+    if (args.Contains("--prof")) { WfrQud.Tests.ClaimCheck.Profile(res, int.Parse(GetArg(args, "--prof-rolls") ?? "200")); return; }
+    WfrQud.Tests.ClaimCheck.Search(res, runSec, truthRolls, args.Contains("--ddmin"), args.Contains("--crnvar"), pause, alloc);
+    return;
+}
+
 if (mode == "truthcheck")
 {
     var (profile, bmp, lockMask, canyons) = PrepareCompile("truthcheck");

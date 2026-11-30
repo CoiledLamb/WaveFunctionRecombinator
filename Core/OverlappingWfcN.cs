@@ -278,6 +278,9 @@ public sealed class OverlappingWorkspace
     public byte[] OutputSymbols = [];
     public ulong[] ScratchPinMask = new ulong[16];
     public WfcWorkspace EvalWs = new();
+    // claimcheck probe (scratch): active cells of the last solve, and selection-loop timing
+    public int LastActiveN;
+    public long ProbeSelTicks, ProbeSteps, ProbeScanned;
 
     public void EnsureCapacity(int gridSize, int activeCount, int patternCount, int words)
     {
@@ -326,6 +329,9 @@ public sealed class OverlappingWorkspace
 /// </summary>
 public static class OverlappingWfcSolver
 {
+    /// <summary>claimcheck probe: time the min-entropy scan (adds two timestamps per observe step).</summary>
+    public static bool ProbeTiming;
+
     public static bool SolveOpen(
         OverlappingModel3x3 model,
         int width,
@@ -505,6 +511,8 @@ public static class OverlappingWfcSolver
         int pCount = model.PatternCount;
         int words = model.Words;
         ws.EnsureCapacity(gridN, activeN, pCount, words);
+        ws.LastActiveN = activeN;
+        bool probeT = ProbeTiming;
 
         var alive = ws.Alive;
         var compat = ws.Compat;
@@ -669,6 +677,8 @@ public static class OverlappingWfcSolver
             int bestPos = -1;
             int bestAi = -1;
             double bestEnt = double.PositiveInfinity;
+            long probeT0 = probeT ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            if (probeT) { ws.ProbeSteps++; ws.ProbeScanned += uncolCount; }
 
             for (int k = 0; k < uncolCount; )
             {
@@ -708,6 +718,7 @@ public static class OverlappingWfcSolver
                 k++;
             }
 
+            if (probeT) ws.ProbeSelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - probeT0;
             if (bestAi == -1) break;
             uncol[bestPos] = uncol[--uncolCount];
 

@@ -25,6 +25,29 @@ public sealed record WfrEval(
     public int Passes { get; init; }
     /// <summary>True once the numbers come from the post-search audit's fresh rolls.</summary>
     public bool Audited { get; init; }
+
+    // claimcheck probe (scratch)
+    public ulong PassMask { get; init; }
+    public int FirstBreach { get; init; } = -1;
+    public double FailFracSum { get; init; }
+    public long[]? RollTicks { get; init; }
+    public long SolveTicks { get; init; }
+    public long AnalyzeTicks { get; init; }
+    public long CompileTicks { get; init; }
+    public long SolveAlloc { get; init; }
+    public long AnalyzeAlloc { get; init; }
+    public long CompileAlloc { get; init; }
+}
+
+/// <summary>Scratch instrumentation for measuring the suggestion batch's claims. Not for main.</summary>
+public static class ClaimProbe
+{
+    public static bool Enabled;
+    public static int AbortAt;          // abort a screening candidate after this many rolls with 0 passes (0 = off)
+    public static bool AbortBreach;     // stop at the first breach (the candidate is invalid anyway)
+    public static bool Crn;             // one shared seed lane per batch for screening
+    public sealed record Rec(int Batch, string Phase, WfrEval Eval, bool Confirmed, bool TookSlot);
+    public static readonly List<Rec> Records = new();
 }
 
 public sealed record WfrElite(
@@ -256,9 +279,11 @@ public static class WfrCompiler
             var candidates = new byte[count][];
             var seeds = new ulong[count];
 
+            ulong crnLane = ClaimProbe.Crn ? (0xC4E_0000UL + (ulong)batchIdx) * 0x9E3779B97F4A7C15UL : 0;
             for (int i = 0; i < count; i++)
             {
                 seeds[i] = masterRng.NextU64();
+                if (ClaimProbe.Crn) seeds[i] = crnLane;
                 var mrng = new FastRng(masterRng.NextU64());
                 if (batchIdx == 0 || filled.Count == 0 || mrng.NextDouble() < 0.12)
                 {
@@ -281,13 +306,16 @@ public static class WfrCompiler
                 (i, _, ws) =>
                 {
                     var rng = new FastRng(seeds[i]);
-                    evals[i] = EvaluateCandidate(ctx, candidates[i], rolloutsPerCandidate, ref rng, ws, captureMedianSample: false);
+                    evals[i] = EvaluateCandidate(ctx, candidates[i], rolloutsPerCandidate, ref rng, ws, captureMedianSample: false, screening: true);
                     return ws;
                 },
                 _ => { }
             );
 
             for (int i = 0; i < count; i++) totalCollapses += evals[i].Rolls;
+            var probeConfirmed = new bool[count];
+            var probeTook = new bool[count];
+            WfrEval?[] probeConfirmEval = new WfrEval?[count];
 
             if (confirmRollouts <= 0)
             {
@@ -302,7 +330,7 @@ public static class WfrCompiler
                     int by = ToBin(ev.AxisY, profile.MinY, profile.MaxY, byCount);
                     var existing = archive[bx, by];
                     if (existing is null || ev.Fitness > existing.Eval.Fitness)
-                        archive[bx, by] = new WfrElite(bx, by, candidates[i], ev);
+                    { archive[bx, by] = new WfrElite(bx, by, candidates[i], ev); probeTook[i] = true; }
                 }
             }
             else
@@ -350,13 +378,24 @@ public static class WfrCompiler
                 for (int k = 0; k < toConfirm.Count; k++)
                 {
                     var cev = confirms[k];
+                    probeConfirmed[toConfirm[k]] = true;
+                    probeConfirmEval[toConfirm[k]] = cev;
                     totalCollapses += cev.Rolls;
                     if (!cev.Valid) continue;
                     int bx = ToBin(cev.AxisX, profile.MinX, profile.MaxX, bxCount);
                     int by = ToBin(cev.AxisY, profile.MinY, profile.MaxY, byCount);
                     var existing = archive[bx, by];
                     if (existing is null || cev.Fitness > existing.Eval.Fitness)
-                        archive[bx, by] = new WfrElite(bx, by, candidates[toConfirm[k]], cev);
+                    { archive[bx, by] = new WfrElite(bx, by, candidates[toConfirm[k]], cev); probeTook[toConfirm[k]] = true; }
+                }
+            }
+
+            if (ClaimProbe.Enabled)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    ClaimProbe.Records.Add(new ClaimProbe.Rec(batchIdx, "screen", evals[i], probeConfirmed[i], probeTook[i]));
+                    if (probeConfirmEval[i] is { } ce) ClaimProbe.Records.Add(new ClaimProbe.Rec(batchIdx, "confirm", ce, true, probeTook[i]));
                 }
             }
 
@@ -693,14 +732,21 @@ public static class WfrCompiler
         return mask;
     }
 
-    private static WfrEval EvaluateCandidate(
+    internal static WfrEval EvaluateCandidate(
         EvalContext ctx,
         byte[] bitmap,
         int rollouts,
         ref FastRng rng,
         OverlappingWorkspace ws,
-        bool captureMedianSample)
+        bool captureMedianSample,
+        bool screening = false)
     {
+        bool probe = ClaimProbe.Enabled;
+        int abortAt = screening ? ClaimProbe.AbortAt : 0;
+        bool abortBreach = screening && ClaimProbe.AbortBreach;
+        ulong passMask = 0; int firstBreach = -1; double failFracSum = 0;
+        long solveTicks = 0, analyzeTicks = 0, solveAlloc = 0, analyzeAlloc = 0;
+        long cT0 = probe ? Stopwatch.GetTimestamp() : 0, cA0 = probe ? GC.GetAllocatedBytesForCurrentThread() : 0;
         byte[] original = ctx.Orig;
         int origPatterns = ctx.OrigPatterns;
         int bw = ctx.Bw, bh = ctx.Bh, colorCount = ctx.Colors;
@@ -713,8 +759,9 @@ public static class WfrCompiler
         bool isCanyon = profile.Mode == "canyon" && canyons is { Length: > 0 };
         var model = OverlappingModel3x3.Compile(bitmap, bw, bh, colorCount, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
         int maxAllowed = Math.Min(OverlappingModel3x3.MaxPatterns - 1, Math.Max(480, (int)(origPatterns * 1.45)));
+        long compileTicks = probe ? Stopwatch.GetTimestamp() - cT0 : 0, compileAlloc = probe ? GC.GetAllocatedBytesForCurrentThread() - cA0 : 0;
         if (model is null || model.PatternCount > maxAllowed)
-            return new WfrEval(false, -1, 0, 0, model?.PatternCount ?? 0, 0, 0, new(), [], profile.GenWidth, profile.GenHeight, []);
+            return new WfrEval(false, -1, 0, 0, model?.PatternCount ?? 0, 0, 0, new(), [], profile.GenWidth, profile.GenHeight, []) { CompileTicks = compileTicks, CompileAlloc = compileAlloc };
 
         int successes = 0;
         int breaches = 0;
@@ -726,9 +773,14 @@ public static class WfrCompiler
 
         int totalRuns = isCanyon ? Math.Max(canyons!.Length, rollouts) : rollouts;
         var captured = captureMedianSample ? new List<(double Score, byte[] Sym)>() : null;
+        long[]? rollTicks = probe ? new long[totalRuns] : null;
+        int rollsDone = 0;
 
         for (int r = 0; r < totalRuns; r++)
         {
+            if (abortAt > 0 && r == abortAt && successes == 0) break;
+            rollsDone = r + 1;
+            long t0 = probe ? Stopwatch.GetTimestamp() : 0, a0 = probe ? GC.GetAllocatedBytesForCurrentThread() : 0;
             bool ok;
             byte[] sym;
             UniversalMetrics.SingleRolloutMetrics m;
@@ -737,20 +789,33 @@ public static class WfrCompiler
             {
                 var mask = canyons![r % canyons.Length];
                 ok = OverlappingWfcSolver.SolveInCanyon(model, mask, ref rng, ws, out sym, copyOutput: captureMedianSample);
+                if (probe) ProbeAfterSolve(ws, ok, t0, a0, ref solveTicks, ref solveAlloc, ref failFracSum, rollTicks!, r);
                 if (!ok) continue;
+                t0 = probe ? Stopwatch.GetTimestamp() : 0; a0 = probe ? GC.GetAllocatedBytesForCurrentThread() : 0;
                 m = UniversalMetrics.AnalyzeCanyonWarren(sym, mask, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, wallRimMode: wallRimMode);
             }
             else
             {
                 ok = OverlappingWfcSolver.SolveOpen(model, genW, genH, ref rng, ws, out sym, periodic: profile.PeriodicOutput, copyOutput: captureMedianSample, groundColor: profile.GroundColor);
+                if (probe) ProbeAfterSolve(ws, ok, t0, a0, ref solveTicks, ref solveAlloc, ref failFracSum, rollTicks!, r);
                 if (!ok) continue;
+                t0 = probe ? Stopwatch.GetTimestamp() : 0; a0 = probe ? GC.GetAllocatedBytesForCurrentThread() : 0;
                 m = profile.FloorColor >= 0 && profile.FloorColor < colorCount
                     ? UniversalMetrics.AnalyzeDungeonOpen(sym, genW, genH, colorCount, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs)
                     : UniversalMetrics.AnalyzeOpen(sym, genW, genH, colorCount, bg, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs);
             }
 
+            if (probe)
+            {
+                long dt = Stopwatch.GetTimestamp() - t0;
+                analyzeTicks += dt; rollTicks![r] += dt;
+                analyzeAlloc += GC.GetAllocatedBytesForCurrentThread() - a0;
+            }
+            if (r < 64) passMask |= 1UL << r;
+            if (m.Breaches > 0 && firstBreach < 0) firstBreach = r;
             successes++;
             breaches += m.Breaches;
+            if (abortBreach && m.Breaches > 0) break;
             sumFg += m.FgCoveragePct;
             sumPlay += m.PlayableCoveragePct;
             sumConn += m.ConnectivityPct;
@@ -775,8 +840,10 @@ public static class WfrCompiler
         int diffs = 0;
         for (int i = 0; i < bitmap.Length; i++) if (bitmap[i] != original[i]) diffs++;
 
+        var probeInit = (PassMask: passMask, FirstBreach: firstBreach, FailFracSum: failFracSum, RollTicks: rollTicks, SolveTicks: solveTicks, AnalyzeTicks: analyzeTicks, CompileTicks: compileTicks, SolveAlloc: solveAlloc, AnalyzeAlloc: analyzeAlloc, CompileAlloc: compileAlloc);
+        totalRuns = rollsDone;
         if (successes == 0 || breaches > 0)
-            return new WfrEval(false, -1, 0, 0, model.PatternCount, diffs, 0, new(), [], genW, genH, []) { Rolls = totalRuns, Passes = successes };
+            return WithProbe(new WfrEval(false, -1, 0, 0, model.PatternCount, diffs, 0, new(), [], genW, genH, []) { Rolls = totalRuns, Passes = successes }, probeInit);
 
         double succRate = (double)successes / totalRuns;
         double avgFg = sumFg / successes;
@@ -841,10 +908,27 @@ public static class WfrCompiler
             sampleLbl = ["Original Median Rollout"];
         }
 
-        return new WfrEval(true, fitness, axisX, axisY, model.PatternCount, diffs, succRate, metrics, sampleArr, genW, genH, sampleLbl) { Rolls = totalRuns, Passes = successes };
+        return WithProbe(new WfrEval(true, fitness, axisX, axisY, model.PatternCount, diffs, succRate, metrics, sampleArr, genW, genH, sampleLbl) { Rolls = totalRuns, Passes = successes }, probeInit);
     }
 
-    private static byte[] MutateGeneral(
+    private static WfrEval WithProbe(WfrEval e, (ulong PassMask, int FirstBreach, double FailFracSum, long[]? RollTicks, long SolveTicks, long AnalyzeTicks, long CompileTicks, long SolveAlloc, long AnalyzeAlloc, long CompileAlloc) p)
+        => e with { PassMask = p.PassMask, FirstBreach = p.FirstBreach, FailFracSum = p.FailFracSum, RollTicks = p.RollTicks, SolveTicks = p.SolveTicks, AnalyzeTicks = p.AnalyzeTicks, CompileTicks = p.CompileTicks, SolveAlloc = p.SolveAlloc, AnalyzeAlloc = p.AnalyzeAlloc, CompileAlloc = p.CompileAlloc };
+
+    private static void ProbeAfterSolve(OverlappingWorkspace ws, bool ok, long t0, long a0, ref long solveTicks, ref long solveAlloc, ref double failFracSum, long[] rollTicks, int r)
+    {
+        long dt = Stopwatch.GetTimestamp() - t0;
+        solveTicks += dt; rollTicks[r] += dt;
+        solveAlloc += GC.GetAllocatedBytesForCurrentThread() - a0;
+        if (!ok)
+        {
+            int n = ws.LastActiveN, one = 0;
+            var pops = ws.Pops;
+            for (int i = 0; i < n; i++) if (pops[i] == 1) one++;
+            failFracSum += n > 0 ? (double)one / n : 0;
+        }
+    }
+
+    internal static byte[] MutateGeneral(
         byte[] parent,
         byte[] original,
         bool[]? lockMask,
@@ -1046,7 +1130,7 @@ public static class WfrCompiler
         return child;
     }
 
-    private static int ToBin(double value, double min, double max, int bins)
+    internal static int ToBin(double value, double min, double max, int bins)
     {
         double norm = (value - min) / Math.Max(1e-9, max - min);
         return Math.Clamp((int)Math.Floor(norm * bins), 0, bins - 1);
