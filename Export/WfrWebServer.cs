@@ -1457,7 +1457,10 @@ public static class WfrWebServer
   .num-steps button { flex: 1; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center; min-height: 0; }
   .num-steps button + button { border-top: 1px solid var(--border); }
   .num-steps button:hover:not(:disabled) { background: #0a2535; color: var(--seafoam); }
-  .canvas-stack { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
+  .canvas-view { margin: 12px auto 0; text-align: center; overflow: auto; max-width: 100%; line-height: 0; scrollbar-color: var(--pelagic) transparent; scrollbar-width: thin; }
+  .canvas-view.zoomed { border: 1px solid rgba(45, 212, 191, 0.28); border-radius: 6px; }
+  .canvas-view.panning, .canvas-view.panning canvas { cursor: grabbing !important; }
+  .canvas-stack { position: relative; display: inline-block; line-height: 0; }
   #lockCanvas { display: block; max-width: 100%; }
   #cursorCanvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; border: 1px solid transparent; box-sizing: border-box; }
   #tileCanvas { display: block; margin: 0 auto; border: 1px solid rgba(45, 212, 191, 0.18); border-radius: 4px; image-rendering: pixelated; }
@@ -1675,7 +1678,7 @@ public static class WfrWebServer
         <div class="snip-grid" id="snipGrid"></div>
       </div>
 
-      <div style="margin-top:12px;text-align:center">
+      <div id="canvasView" class="canvas-view">
         <span class="canvas-stack"><canvas id="lockCanvas"></canvas><canvas id="cursorCanvas" aria-hidden="true"></canvas></span>
       </div>
       <div class="brush-bar">
@@ -1881,6 +1884,7 @@ let brushColor = 1;
 let lastBrushIdx = -1;
 let lastEndIdx = -1;      // where the last stroke ended, for shift-click lines
 let tilePreview = false;
+let zoom = 1;             // canvas zoom over the fit-to-card size (wheel), 1 = fit
 let lineStart = -1;       // line tool: the cell the drag started on
 let brushSize = 1;        // square brush, 1..3 cells across
 let sel = null;           // select tool box { x0, y0, x1, y1 } (inclusive cell coords)
@@ -1968,7 +1972,7 @@ function loadBitmapIntoEditor(b) {
   b = currentBmp;
   lockMask = new Array(b.width * b.height).fill(false);
   undoStack = []; redoStack = [];
-  sel = null; lastEndIdx = -1;
+  sel = null; lastEndIdx = -1; zoom = 1;
   brushColor = b.palette.findIndex((_, i) => i !== (b.bgColor ?? 0));
   junctions = null;
   setColorOptions(b.palette, true);
@@ -2012,12 +2016,25 @@ function drawLockEditor() {
   const c = document.getElementById('lockCanvas');
   // Cells fill the card's width (up to 32px each, and no taller than ~60% of the window), down to 3px
   // for big samples, so the canvas never spills out of its card.
-  const avail = Math.max(120, (c.parentElement.parentElement.clientWidth || 300) - 2);
+  // Zoom (wheel) multiplies that; past the fit size the view scrolls, capped so the canvas stays <= 4096px.
+  const view = document.getElementById('canvasView');
+  const avail = Math.max(120, (view.parentElement.clientWidth || 300) - 2);
   const fitW = Math.floor(avail / currentBmp.width), fitH = Math.floor(Math.max(240, window.innerHeight * 0.6) / currentBmp.height);
-  const px = Math.max(3, Math.min(32, fitW, fitH));
+  const basePx = Math.max(3, Math.min(32, fitW, fitH));
+  const maxPx = Math.max(basePx, Math.min(64, Math.floor(4096 / Math.max(currentBmp.width, currentBmp.height))));
+  const px = Math.max(basePx, Math.min(maxPx, Math.round(basePx * zoom)));
+  zoom = px / basePx;
   c.width = currentBmp.width * px;
   c.height = currentBmp.height * px;
   c.dataset.px = px;
+  c.dataset.basePx = basePx;
+  c.dataset.maxPx = maxPx;
+  const zoomed = px > basePx;
+  view.classList.toggle('zoomed', zoomed);
+  view.style.width = zoomed ? (currentBmp.width * basePx + 2) + 'px' : '';
+  view.style.height = zoomed ? (currentBmp.height * basePx + 2) + 'px' : '';
+  c.style.border = zoomed ? '0' : '';
+  c.style.maxWidth = zoomed ? 'none' : '';
   const cur = document.getElementById('cursorCanvas');
   cur.width = c.width; cur.height = c.height;
   const ctx = c.getContext('2d');
@@ -2071,6 +2088,7 @@ function drawLockEditor() {
   const painted = editDiff().length;
   if (painted) bits.push(`${painted} painted`);
   if (locked || !painted) bits.push(`${locked} locked px`);
+  if (zoom > 1) bits.push(`${Math.round(zoom * 10) / 10}× zoom`);
   if (junctions && junctions.dead.size) bits.push(`${junctions.dead.size} dead`);
   else if (seamShown.length) bits.push(`${seamShown.length} wrap-only`);
   const info = document.getElementById('lockInfo');
@@ -2220,7 +2238,7 @@ function resizeCanvas(w, h) {
   const pixels = fit(b.pixels, bg), source = b.sourcePixels ? fit(b.sourcePixels, bg) : pixels.slice();
   lockMask = fit(lockMask, false);
   Object.assign(b, { width: w, height: h, pixels, sourcePixels: source });
-  sel = null; lastEndIdx = -1; junctions = null;
+  sel = null; lastEndIdx = -1; junctions = null; zoom = 1;
   drawLockEditor();
   scheduleJunctionCheck();
 }
@@ -2495,8 +2513,8 @@ function canvasPixelFromEvent(e) {
   const c = document.getElementById('lockCanvas');
   const r = c.getBoundingClientRect();
   const px = Number(c.dataset.px || 14);
-  const x = Math.floor((e.clientX - r.left) * (c.width / r.width) / px);
-  const y = Math.floor((e.clientY - r.top) * (c.height / r.height) / px);
+  const x = Math.floor((e.clientX - r.left - c.clientLeft) * (c.width / (c.clientWidth || r.width)) / px);
+  const y = Math.floor((e.clientY - r.top - c.clientTop) * (c.height / (c.clientHeight || r.height)) / px);
   if (!currentBmp || x < 0 || y < 0 || x >= currentBmp.width || y >= currentBmp.height) return -1;
   return y * currentBmp.width + x;
 }
@@ -2632,6 +2650,52 @@ lockCanvas.addEventListener('mousemove', e => {
   else drawCursor(i);
 });
 lockCanvas.addEventListener('mouseleave', () => drawCursor(-1));
+// ---- zoom & pan -----------------------------------------------------------------------------------
+// Wheel zooms around the cell under the pointer; middle-drag or space+drag pans; 0 goes back to fit.
+function setZoom(z, clientX, clientY) {
+  if (!currentBmp) return;
+  const view = document.getElementById('canvasView'), c = lockCanvas;
+  const r = c.getBoundingClientRect(), oldPx = Number(c.dataset.px);
+  const vr = view.getBoundingClientRect();
+  if (clientX === undefined) { clientX = vr.left + vr.width / 2; clientY = vr.top + vr.height / 2; }
+  const cx = (clientX - r.left - c.clientLeft) / oldPx, cy = (clientY - r.top - c.clientTop) / oldPx;   // cell coords under the pointer
+  const base = Number(c.dataset.basePx), max = Number(c.dataset.maxPx);
+  zoom = Math.max(1, Math.min(max / base, z));
+  drawLockEditor();
+  const px = Number(c.dataset.px), nv = view.getBoundingClientRect();   // the view itself resizes when zoom starts
+  view.scrollLeft = cx * px - (clientX - nv.left - view.clientLeft);
+  view.scrollTop = cy * px - (clientY - nv.top - view.clientTop);
+  drawCursor(-1);
+}
+document.getElementById('canvasView').addEventListener('wheel', e => {
+  if (!currentBmp) return;
+  e.preventDefault();
+  setZoom(zoom * (e.deltaY < 0 ? 1.25 : 0.8), e.clientX, e.clientY);
+}, { passive: false });
+let spaceDown = false, pan = null;
+document.addEventListener('keydown', e => {
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  if (e.code === 'Space' && zoom > 1) { spaceDown = true; e.preventDefault(); }
+  if (e.key === '0' && !e.ctrlKey && !e.metaKey && zoom > 1) { setZoom(1); e.preventDefault(); }
+});
+document.addEventListener('keyup', e => { if (e.code === 'Space') spaceDown = false; });
+document.getElementById('canvasView').addEventListener('mousedown', e => {
+  if (zoom <= 1 || !(e.button === 1 || (e.button === 0 && spaceDown))) return;
+  const view = document.getElementById('canvasView');
+  pan = { x: e.clientX, y: e.clientY, sl: view.scrollLeft, st: view.scrollTop };
+  view.classList.add('panning');
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+window.addEventListener('mousemove', e => {
+  if (!pan) return;
+  const view = document.getElementById('canvasView');
+  view.scrollLeft = pan.sl - (e.clientX - pan.x);
+  view.scrollTop = pan.st - (e.clientY - pan.y);
+});
+window.addEventListener('mouseup', () => { if (pan) { pan = null; document.getElementById('canvasView').classList.remove('panning'); } });
+
 let resizeTimer = null;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawLockEditor, 80); });
 
