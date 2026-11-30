@@ -20,10 +20,10 @@ public readonly record struct ColorRoles(byte Bg, int Floor = -1, int Wall = -1)
     /// pixels touch it) and at least 85% of its pixels must border the floor (8-neighbors), so a thin
     /// rim counts while a broad region, or a ring nested inside another ring (an island's beach inside
     /// its shallows), does not.
-    /// With <paramref name="force"/> it always names a floor when there is a non-background color,
+    /// When no color passes that test it still names a floor if there is a non-background color,
     /// taking the one that touches the background least.
     /// </summary>
-    public static ColorRoles Infer(byte[] px, int w, int h, int colorCount, byte bg, bool force = false)
+    public static ColorRoles Infer(byte[] px, int w, int h, int colorCount, byte bg)
     {
         int k = Math.Max(colorCount, 1);
         var count = new int[16];
@@ -60,8 +60,6 @@ public readonly record struct ColorRoles(byte Bg, int Floor = -1, int Wall = -1)
             if (best >= 0) return new ColorRoles(bg, best, bestWall);
         }
 
-        if (!force) return new ColorRoles(bg);
-
         int floor = -1;
         for (int c = 0; c < k && c < 16; c++)
         {
@@ -91,10 +89,11 @@ public readonly record struct ColorRoles(byte Bg, int Floor = -1, int Wall = -1)
 
     /// <summary>
     /// Roles for a run: explicit <c>FloorColor</c>/<c>WallColor</c> win, then the picture's shape.
-    /// A profile that asks for wall-rim scoring (<c>WallRim</c>, or a <c>FloorColor</c>) always gets a floor.
+    /// A profile that asks for wall-rim scoring (<c>WallRim</c>, a <c>FloorColor</c>, or canyon carving)
+    /// always gets a floor; any other profile gets the background alone.
     /// </summary>
     public static ColorRoles Resolve(ProfileTargetConfig profile, byte[] px, int w, int h, int colorCount, byte bg)
-        => Resolve(profile.WallRim, profile.FloorColor, profile.WallColor, px, w, h, colorCount, bg);
+        => Resolve(profile.WallRim || profile.Mode == "canyon", profile.FloorColor, profile.WallColor, px, w, h, colorCount, bg);
 
     public static ColorRoles Resolve(bool wantWallRim, int floorOverride, int wallOverride, byte[] px, int w, int h, int colorCount, byte bg)
     {
@@ -103,9 +102,10 @@ public readonly record struct ColorRoles(byte Bg, int Floor = -1, int Wall = -1)
         if (floorOverride >= 0 && floorOverride == bg)
             throw new ArgumentException($"Floor color {floorOverride} is also the background color.");
 
+        if (!wantWallRim && floorOverride < 0) return new ColorRoles(bg);
         var roles = floorOverride >= 0
             ? WithFloor(px, w, h, colorCount, bg, floorOverride)
-            : Infer(px, w, h, colorCount, bg, force: wantWallRim);
+            : Infer(px, w, h, colorCount, bg);
         if (wallOverride >= 0 && roles.WallRim) roles = roles with { Wall = wallOverride };
         return roles;
     }
