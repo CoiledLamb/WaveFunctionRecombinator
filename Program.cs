@@ -30,6 +30,8 @@ if (mode is "help" or "--help" or "-h")
       --iters2 <N> --rollouts <K>     MAP-Elites iterations and rollouts per candidate
       --hostpool <dir> --canyons <N>  Caves of Qud hostpool JSON directory (warren profile)
       --no-crop                       Disable automatic border padding trim
+      --confirm <N>                   Fresh rolls a candidate must win again on before taking a grid slot (default 20, 0 = off)
+      --audit <N>                     Fresh rolls per elite after the search; pass rates print as a 95% range (default 100, 0 = skip)
 
       wfr truthcheck --input <sample> [compile options] [--truth 500]
           Run a compile, then re-measure every elite and the original with --truth fresh

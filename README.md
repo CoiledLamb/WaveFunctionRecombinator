@@ -34,7 +34,8 @@ Under the hood, WFR runs a tight three-step evolutionary loop across all your CP
 
 1. **Mutate:** Copies your input sprite (skipping any cyan-locked pixels) and tries simple targeted edits—flipping a pixel, copying a `3×3` patch from elsewhere in the image, or punching a clean doorway.
 2. **Stress-test with AC-4 WFC:** Extracts every `3×3` pattern from that edited sprite and rolls a batch of fast Wave Function Collapse maps on random seeds, scoring pass rate, connectivity, room/island sizes, and fidelity to your original art.
-3. **Sort with MAP-Elites:** Places the edited sprite into a clickable 2D grid indexed by two traits (such as floor coverage vs. connectivity). If it outscores whatever is currently in that slot, it takes over—and future batches mutate from the winners already on the grid. **MAP-Elites** keeps the best candidate in every slot, so you finish with a grid of different working variations to pick from.
+3. **Sort with MAP-Elites:** Places the edited sprite into a clickable 2D grid indexed by two traits (such as floor coverage vs. connectivity). If it outscores whatever is currently in that slot, it has to win again on 20 fresh rolls before it takes over—and future batches mutate from the winners already on the grid. **MAP-Elites** keeps the best candidate in every slot, so you finish with a grid of different working variations to pick from.
+4. **Audit:** After the search, every winner and your original get 100 more fresh rolls, and pass rates are shown as a range with the roll count, like `98% (93–99%, n=100)`, so you can see how sure the number is.
 
 ---
 
@@ -90,7 +91,7 @@ dotnet run -c Release -- compile --input inputs/sideview_platformer.png \
   --periodic-input false --ground 1
 ```
 
-Run `dotnet run -c Release -- help` for all CLI flags (`--sym 1|2|4|8`, `--periodic-input`, `--periodic-output`, `--ground`, `--lock-mask`, `--max-diffs`, `--min-size`, `--max-size`, `--gen-w`, `--gen-h`, `--profile custom.json`).
+Run `dotnet run -c Release -- help` for all CLI flags (`--sym 1|2|4|8`, `--periodic-input`, `--periodic-output`, `--ground`, `--lock-mask`, `--max-diffs`, `--min-size`, `--max-size`, `--gen-w`, `--gen-h`, `--confirm`, `--audit`, `--profile custom.json`). `truthcheck` takes the same flags plus `--truth N` and reports how far the run's pass rates sit from an N-roll re-measurement; `selftest` runs the built-in tests.
 
 ---
 
