@@ -415,7 +415,7 @@ if (mode == "compile")
     }
 
     var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask);
-    double totalCollapses = res.TotalEvaluated * (canyons is { Length: > 0 } ? Math.Max(canyons.Length, rollouts) : rollouts);
+    double totalCollapses = res.TotalCollapses;
     double cps = totalCollapses / Math.Max(0.001, res.Elapsed.TotalSeconds);
 
     Console.WriteLine($"  Finished {res.TotalEvaluated} bitmaps ({totalCollapses:N0} AC-4 collapses in {res.Elapsed.TotalSeconds:F2}s => {cps:N0} collapses/s)");

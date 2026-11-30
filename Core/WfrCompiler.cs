@@ -17,7 +17,15 @@ public sealed record WfrEval(
     int SampleWidth,
     int SampleHeight,
     string[] SampleLabels
-);
+)
+{
+    /// <summary>Collapses attempted for this eval (0 when the sample never compiled to a model).</summary>
+    public int Rolls { get; init; }
+    /// <summary>Collapses that finished without a contradiction.</summary>
+    public int Passes { get; init; }
+    /// <summary>True once the numbers come from the post-search audit's fresh rolls.</summary>
+    public bool Audited { get; init; }
+}
 
 public sealed record WfrElite(
     int BinX,
@@ -63,7 +71,27 @@ public sealed record WfrCompileResult(
     int TotalEvaluated,
     TimeSpan Elapsed,
     CanyonMask[]? Canyons
-);
+)
+{
+    /// <summary>Everything needed to re-measure a bitmap the way the search measured it.</summary>
+    public EvalContext Context { get; init; } = null!;
+    /// <summary>Every WFC collapse the run attempted (screening, confirm and audit).</summary>
+    public long TotalCollapses { get; init; }
+}
+
+/// <summary>The fixed inputs of <c>EvaluateCandidate</c>, so it can be called outside <c>Run</c>.</summary>
+public sealed record EvalContext(
+    byte[] Orig,
+    int OrigPatterns,
+    int Bw,
+    int Bh,
+    int Colors,
+    byte Bg,
+    Dictionary<int, double> TargetMotifs,
+    double[] TargetHist,
+    ProfileTargetConfig Profile,
+    CanyonMask[]? Canyons,
+    bool WallRim);
 
 /// <summary>
 /// General-purpose WFR (Wave Function Recombination) Bitmap Compiler.
@@ -109,9 +137,12 @@ public static class WfrCompiler
         var origModel = OverlappingModel3x3.Compile(orig, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
         int origPatterns = origModel?.PatternCount ?? 300;
 
+        var ctx = new EvalContext(orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, canyons, isWallRim);
+        long totalCollapses = 0;
+
         var baseWs = new OverlappingWorkspace();
         var baseRng = new FastRng(0x5017E_0001UL);
-        var origEval = EvaluateCandidate(orig, orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, canyons, isWallRim, rolloutsPerCandidate, ref baseRng, baseWs, captureMedianSample: true);
+        var origEval = EvaluateCandidate(ctx, orig, rolloutsPerCandidate, ref baseRng, baseWs, captureMedianSample: true);
 
         if (!quiet)
         {
@@ -235,11 +266,13 @@ public static class WfrCompiler
                 (i, _, ws) =>
                 {
                     var rng = new FastRng(seeds[i]);
-                    evals[i] = EvaluateCandidate(candidates[i], orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, canyons, isWallRim, rolloutsPerCandidate, ref rng, ws, captureMedianSample: false);
+                    evals[i] = EvaluateCandidate(ctx, candidates[i], rolloutsPerCandidate, ref rng, ws, captureMedianSample: false);
                     return ws;
                 },
                 _ => { }
             );
+
+            for (int i = 0; i < count; i++) totalCollapses += evals[i].Rolls;
 
             for (int i = 0; i < count; i++)
             {
@@ -351,7 +384,25 @@ public static class WfrCompiler
             _ => { }
         );
 
-        return new WfrCompileResult(subject, lockMask, profile, origEval, archive, filled.Count, evaluated, sw.Elapsed, previewCanyons);
+        return new WfrCompileResult(subject, lockMask, profile, origEval, archive, filled.Count, evaluated, sw.Elapsed, previewCanyons)
+        {
+            Context = ctx,
+            TotalCollapses = totalCollapses,
+        };
+    }
+
+    /// <summary>
+    /// Measures <paramref name="pixels"/> exactly as the search does, on its own workspace and seed.
+    /// A size override applies to open profiles only (canyon profiles take their size from the masks).
+    /// </summary>
+    public static WfrEval Measure(EvalContext ctx, byte[] pixels, int rollouts, ulong seed, int? genW = null, int? genH = null)
+    {
+        var c = (genW is not null || genH is not null)
+            ? ctx with { Profile = ctx.Profile with { GenWidth = genW ?? ctx.Profile.GenWidth, GenHeight = genH ?? ctx.Profile.GenHeight } }
+            : ctx;
+        var ws = new OverlappingWorkspace();
+        var rng = new FastRng(seed);
+        return EvaluateCandidate(c, pixels, rollouts, ref rng, ws, captureMedianSample: false);
     }
 
     /// <summary>
@@ -448,23 +499,22 @@ public static class WfrCompiler
     }
 
     private static WfrEval EvaluateCandidate(
+        EvalContext ctx,
         byte[] bitmap,
-        byte[] original,
-        int origPatterns,
-        int bw,
-        int bh,
-        int colorCount,
-        byte bg,
-        Dictionary<int, double> targetMotifs,
-        double[] targetHist,
-        ProfileTargetConfig profile,
-        CanyonMask[]? canyons,
-        bool wallRimMode,
         int rollouts,
         ref FastRng rng,
         OverlappingWorkspace ws,
         bool captureMedianSample)
     {
+        byte[] original = ctx.Orig;
+        int origPatterns = ctx.OrigPatterns;
+        int bw = ctx.Bw, bh = ctx.Bh, colorCount = ctx.Colors;
+        byte bg = ctx.Bg;
+        var targetMotifs = ctx.TargetMotifs;
+        var targetHist = ctx.TargetHist;
+        var profile = ctx.Profile;
+        var canyons = ctx.Canyons;
+        bool wallRimMode = ctx.WallRim;
         bool isCanyon = profile.Mode == "canyon" && canyons is { Length: > 0 };
         var model = OverlappingModel3x3.Compile(bitmap, bw, bh, colorCount, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
         int maxAllowed = Math.Min(OverlappingModel3x3.MaxPatterns - 1, Math.Max(480, (int)(origPatterns * 1.45)));
@@ -531,7 +581,7 @@ public static class WfrCompiler
         for (int i = 0; i < bitmap.Length; i++) if (bitmap[i] != original[i]) diffs++;
 
         if (successes == 0 || breaches > 0)
-            return new WfrEval(false, -1, 0, 0, model.PatternCount, diffs, 0, new(), [], genW, genH, []);
+            return new WfrEval(false, -1, 0, 0, model.PatternCount, diffs, 0, new(), [], genW, genH, []) { Rolls = totalRuns, Passes = successes };
 
         double succRate = (double)successes / totalRuns;
         double avgFg = sumFg / successes;
@@ -596,7 +646,7 @@ public static class WfrCompiler
             sampleLbl = ["Original Median Rollout"];
         }
 
-        return new WfrEval(true, fitness, axisX, axisY, model.PatternCount, diffs, succRate, metrics, sampleArr, genW, genH, sampleLbl);
+        return new WfrEval(true, fitness, axisX, axisY, model.PatternCount, diffs, succRate, metrics, sampleArr, genW, genH, sampleLbl) { Rolls = totalRuns, Passes = successes };
     }
 
     private static byte[] MutateGeneral(
