@@ -662,8 +662,9 @@ public static class OverlappingWfcSolver
             return false;
         }
 
-        if (stackTop > 0 && !PropagateAc4(model, alive, compat, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h, periodic, ws.Contradictions, 0))
+        if (stackTop > 0 && !PropagateAc4(model, alive, compat, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h, periodic))
         {
+            LogPropagationFailure(ws, model, alive, pops, g2a, a2g, w, h, periodic, banCell[stackTop], banPat[stackTop], 0);
             symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
             return false;
         }
@@ -772,8 +773,9 @@ public static class OverlappingWfcSolver
                 }
             }
 
-            if (stackTop > 0 && !PropagateAc4(model, alive, compat, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h, periodic, ws.Contradictions, observeSteps + 1))
+            if (stackTop > 0 && !PropagateAc4(model, alive, compat, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h, periodic))
             {
+                LogPropagationFailure(ws, model, alive, pops, g2a, a2g, w, h, periodic, banCell[stackTop], banPat[stackTop], observeSteps + 1);
                 symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
                 return false;
             }
@@ -866,6 +868,48 @@ public static class OverlappingWfcSolver
         for (int wd = 0; wd < words; wd++)
             if (alive[off + wd] != 0) return (wd << 6) + BitOperations.TrailingZeroCount(alive[off + wd]);
         return -1;
+    }
+
+    /// <summary>
+    /// After a failed propagation: cell <paramref name="ai"/> just lost its last pattern <paramref name="q"/>.
+    /// Finds the side whose neighbor no longer offers q any support (the cause) and records it.
+    /// </summary>
+    private static void LogPropagationFailure(
+        OverlappingWorkspace ws, OverlappingModel3x3 model, ulong[] alive, int[] pops,
+        int[] g2a, int[] a2g, int w, int h, bool periodic, int ai, int q, int step)
+    {
+        var log = ws.Contradictions;
+        if (log is null) return;
+        int words = model.Words;
+        int gi = a2g[ai];
+        int gx = gi % w, gy = gi / w;
+        int fromX = -1, fromY = -1, fromPattern = -1, side = -1;
+        var offsets = model.NeighborOffsets;
+        var ids = model.NeighborIds;
+        for (int d = 0; d < 4 && side < 0; d++)
+        {
+            int nx = gx + Dir.Dx[d], ny = gy + Dir.Dy[d];
+            if (periodic)
+            {
+                if (nx < 0) nx += w; else if (nx >= w) nx -= w;
+                if (ny < 0) ny += h; else if (ny >= h) ny -= h;
+            }
+            else if ((uint)nx >= (uint)w || (uint)ny >= (uint)h) continue;
+            int nAi = g2a[ny * w + nx];
+            if (nAi < 0) continue;
+            bool supported = false;
+            for (int k = offsets[q * 4 + d]; k < offsets[q * 4 + d + 1] && !supported; k++)
+            {
+                int b = ids[k];
+                supported = (alive[nAi * words + (b >> 6)] & (1UL << (b & 63))) != 0;
+            }
+            if (!supported)
+            {
+                side = d; fromX = nx; fromY = ny;
+                fromPattern = pops[nAi] == 1 ? FirstAlive(alive, nAi, words) : -1;
+            }
+        }
+        log.Record(model.PatternCount, w, h, new ContradictionEvent(gx, gy, q, fromX, fromY, fromPattern, side, step, ContradictionCause.Propagation));
     }
 
     private static void LogTickZero(OverlappingWorkspace ws, OverlappingModel3x3 model, int[] a2g, int w, int h, int ai, int p, ContradictionCause cause)
@@ -961,7 +1005,14 @@ public static class OverlappingWfcSolver
 
         alive[idx] &= ~bit;
         int rem = --pops[ai];
-        if (rem <= 0) return false;
+        if (rem <= 0)
+        {
+            // Failure path only: leave the emptied cell and its last pattern just past the stack top,
+            // so a caller can explain the contradiction without the hot loop carrying anything extra.
+            banCell[stackTop] = ai;
+            banPat[stackTop] = p;
+            return false;
+        }
 
         sumW[ai] -= model.Weights[p];
         sumWLW[ai] -= model.WeightLogWeights[p];
@@ -989,9 +1040,7 @@ public static class OverlappingWfcSolver
         int[] a2g,
         int w,
         int h,
-        bool periodic,
-        ContradictionLog? log,
-        int step)
+        bool periodic)
     {
         int pCount = model.PatternCount;
         int cellCompatStride = pCount * 4;
@@ -1037,15 +1086,7 @@ public static class OverlappingWfcSolver
                     if (--compat[cIdx] == 0)
                     {
                         if (!Ban(model, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, nAi, q))
-                        {
-                            if (log is not null)
-                            {
-                                int fromPattern = pops[ai] == 1 ? FirstAlive(alive, ai, model.Words) : -1;
-                                log.Record(pCount, w, h, new ContradictionEvent(
-                                    nx, ny, q, gx, gy, fromPattern, opp, step, ContradictionCause.Propagation));
-                            }
                             return false;
-                        }
                     }
                 }
             }
