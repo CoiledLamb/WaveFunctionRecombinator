@@ -2099,7 +2099,26 @@ function applyAudit(D, msg) {
 function passText(p, fallbackPct) {
   if (!p || !p.rolls) return `${fallbackPct ?? '?'}%`;
   const pct = v => Math.round(v * 100);
-  return `${pct(p.rate)}% (${pct(p.low)}–${pct(p.high)}%, n=${p.rolls})` + (p.audited ? '' : ' provisional');
+  return `${pct(p.rate)}% (${pct(p.low)}–${pct(p.high)}%)` + (p.audited ? '' : ' provisional');
+}
+
+// Hover text for a pass rate: the roll count behind it, in words.
+function passTitle(p) {
+  if (!p || !p.rolls) return '';
+  const pct = v => Math.round(v * 100);
+  return `${p.passes} of ${p.rolls} rolls passed; 95% range ${pct(p.low)}–${pct(p.high)}%` +
+    (p.audited ? '' : '; provisional until the audit re-rolls it');
+}
+
+// One line for the size check: does the pass rate hold as the map grows?
+function sizeVerdict(points) {
+  const pct = v => Math.round(v * 100);
+  const base = points[0].pass.rate;
+  const drop = points.slice(1).find(p => p.pass.high < base || p.pass.rate < base - 0.05);
+  const last = points[points.length - 1];
+  return drop
+    ? `drops to ${pct(drop.pass.rate)}% at ${drop.w}x${drop.h}`
+    : `holds up to ${last.w}x${last.h}${last.clamped ? ' (clamped)' : ''}`;
 }
 
 async function runSizeCheck() {
@@ -2107,7 +2126,7 @@ async function runSizeCheck() {
   if (!D || !c) return;
   const key = `${c.bx},${c.by}`;
   // The caption is rebuilt whenever an audit line lands, so look the output span up each time.
-  const show = txt => { const o = document.getElementById('sizeCheckOut'); if (o && o.dataset.cell === key) o.textContent = txt; };
+  const show = (txt, title = '') => { const o = document.getElementById('sizeCheckOut'); if (o && o.dataset.cell === key) { o.textContent = txt; o.title = title; } };
   show(' checking…');
   try {
     const payload = {
@@ -2125,9 +2144,9 @@ async function runSizeCheck() {
     const resp = await fetch('/api/size-curve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     const j = await resp.json();
     if (!resp.ok) throw new Error(j.error || `HTTP ${resp.status}`);
-    show(j.points.length
-      ? ' ' + j.points.map(p => `${p.w}x${p.h} ${passText(p.pass)}${p.clamped ? ' (clamped)' : ''}`).join(' | ')
-      : ' no size check for mask profiles');
+    if (!j.points.length) { show(' no size check for mask profiles'); return; }
+    show(' ' + sizeVerdict(j.points),
+      j.points.map(p => `${p.w}x${p.h}: ${p.pass.passes} of ${p.pass.rolls} passed (${Math.round(p.pass.low * 100)}–${Math.round(p.pass.high * 100)}%)${p.clamped ? ', clamped' : ''}`).join('\n'));
   } catch (err) {
     show(' size check failed: ' + err.message);
   }
@@ -2346,8 +2365,8 @@ function renderSelectedCell() {
       : `<span class="shown">no score changes</span>`);
 
   // Both captions carry the same averaged numbers; the single map on screen is labelled as one roll.
-  const capFor = (m, pass) => {
-    const bits = [`pass <b>${pass}</b>`];
+  const capFor = (m, pass, passHover = '') => {
+    const bits = [`pass <b title="${passHover}">${pass}</b>`];
     if (m.connectivity_pct !== undefined) bits.push(`conn <b>${m.connectivity_pct}%</b>`);
     if (m.playable_cov_pct !== undefined) bits.push(`playable <b>${m.playable_cov_pct}%</b>`);
     return 'average: ' + bits.join(', ');
@@ -2355,13 +2374,15 @@ function renderSelectedCell() {
   const rawAfterLbl = (selCell.samples[0]?.label || '').replace(/^Median (Dungeon|Collapse) \| /i, '').replace(/ \| /g, ', ');
   document.getElementById('beforeTitle').textContent = 'before (original)';
   document.getElementById('afterTitle').textContent = `after (solved, ${selCell.diffs} px edited)`;
-  document.getElementById('beforeSub').innerHTML = capFor(OM, passText(D.origPass, D.origSuccessPct)) + '<span class="shown">shown: 1 sample roll</span>';
+  document.getElementById('beforeSub').innerHTML = capFor(OM, passText(D.origPass, D.origSuccessPct), passTitle(D.origPass)) + '<span class="shown">shown: 1 sample roll</span>';
   const keepSize = document.getElementById('sizeCheckOut');
-  const sizeTxt = keepSize && keepSize.dataset.cell === `${selCell.bx},${selCell.by}` ? keepSize.textContent : '';
-  document.getElementById('afterSub').innerHTML = capFor(selCell.metrics, passText(selCell.pass, selCell.metrics.success_pct)) +
+  const sameCell = keepSize && keepSize.dataset.cell === `${selCell.bx},${selCell.by}`;
+  const sizeTxt = sameCell ? keepSize.textContent : '', sizeTitle = sameCell ? keepSize.title : '';
+  document.getElementById('afterSub').innerHTML = capFor(selCell.metrics, passText(selCell.pass, selCell.metrics.success_pct), passTitle(selCell.pass)) +
     ` <button type="button" id="btnSizeCheck">size check</button><span id="sizeCheckOut" data-cell="${selCell.bx},${selCell.by}"></span>` +
     `<span class="shown">shown: median roll${rawAfterLbl ? ', ' + rawAfterLbl : ''}</span>`;
   document.getElementById('sizeCheckOut').textContent = sizeTxt;
+  document.getElementById('sizeCheckOut').title = sizeTitle;
   document.getElementById('btnSizeCheck').onclick = runSizeCheck;
   drawMapCanvas(document.getElementById('cBefore'), D.beforeSample, D.palette, false);
   if (!morphActive) {
