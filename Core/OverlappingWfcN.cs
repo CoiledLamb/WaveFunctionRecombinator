@@ -31,6 +31,24 @@ public sealed class OverlappingModel3x3
     public ulong[] SolidBgCompat { get; }
     public ulong[] BgCenterMask { get; }
 
+    private ulong[]? _deadOnSide;
+
+    /// <summary>
+    /// Patterns with no possible neighbor on side d (<c>InitialCompatTemplate[p * 4 + d] == 0</c>), one
+    /// bitmask of <see cref="Words"/> words per side. Empty when there are none (always, for periodic input).
+    /// </summary>
+    public ulong[] DeadOnSideMask => _deadOnSide ??= BuildDeadOnSideMask();
+
+    private ulong[] BuildDeadOnSideMask()
+    {
+        var mask = new ulong[4 * Words];
+        bool any = false;
+        for (int p = 0; p < PatternCount; p++)
+            for (int d = 0; d < 4; d++)
+                if (InitialCompatTemplate[p * 4 + d] == 0) { mask[d * Words + (p >> 6)] |= 1UL << (p & 63); any = true; }
+        return any ? mask : [];
+    }
+
     private OverlappingModel3x3(
         int colorCount,
         byte bgColor,
@@ -862,6 +880,7 @@ public static class OverlappingWfcSolver
         return rgb;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static int FirstAlive(ulong[] alive, int ai, int words)
     {
         int off = ai * words;
@@ -874,6 +893,7 @@ public static class OverlappingWfcSolver
     /// After a failed propagation: cell <paramref name="ai"/> just lost its last pattern <paramref name="q"/>.
     /// Finds the side whose neighbor no longer offers q any support (the cause) and records it.
     /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void LogPropagationFailure(
         OverlappingWorkspace ws, OverlappingModel3x3 model, ulong[] alive, int[] pops,
         int[] g2a, int[] a2g, int w, int h, bool periodic, int ai, int q, int step)
@@ -912,6 +932,7 @@ public static class OverlappingWfcSolver
         log.Record(model.PatternCount, w, h, new ContradictionEvent(gx, gy, q, fromX, fromY, fromPattern, side, step, ContradictionCause.Propagation));
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void LogTickZero(OverlappingWorkspace ws, OverlappingModel3x3 model, int[] a2g, int w, int h, int ai, int p, ContradictionCause cause)
     {
         var log = ws.Contradictions;
@@ -920,6 +941,7 @@ public static class OverlappingWfcSolver
         log.Record(model.PatternCount, w, h, new ContradictionEvent(gi % w, gi / w, p, -1, -1, -1, -1, 0, cause));
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool PreBanDead(
         OverlappingModel3x3 model,
         OverlappingWorkspace ws,
@@ -938,17 +960,9 @@ public static class OverlappingWfcSolver
         int h,
         bool periodic)
     {
-        int pCount = model.PatternCount;
-        var template = model.InitialCompatTemplate;
-
-        // Patterns missing a neighbor on side d, as one bitmask per side. Empty for periodic-input models.
+        var deadOnSide = model.DeadOnSideMask;
+        if (deadOnSide.Length == 0) return true; // periodic-input models never have any
         int words = model.Words;
-        Span<ulong> deadOnSide = words * 4 <= 64 ? stackalloc ulong[words * 4] : new ulong[words * 4];
-        bool any = false;
-        for (int p = 0; p < pCount; p++)
-            for (int d = 0; d < 4; d++)
-                if (template[p * 4 + d] == 0) { deadOnSide[d * words + (p >> 6)] |= 1UL << (p & 63); any = true; }
-        if (!any) return true;
 
         for (int ai = 0; ai < activeN; ai++)
         {
