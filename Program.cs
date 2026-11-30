@@ -30,8 +30,17 @@ if (mode is "help" or "--help" or "-h")
       --iters2 <N> --rollouts <K>     MAP-Elites iterations and rollouts per candidate
       --hostpool <dir> --canyons <N>  Caves of Qud hostpool JSON directory (warren profile)
       --no-crop                       Disable automatic border padding trim
+
+      wfr selftest [filter]
+          Run the built-in tests (optionally only those whose name contains filter).
     """);
     return;
+}
+
+if (mode == "selftest")
+{
+    int failedTests = SelfTest.Run(args.Length > 1 ? args[1] : null);
+    Environment.Exit(failedTests > 0 ? 1 : 0);
 }
 
 string? inputPath = GetArg(args, "--input");
