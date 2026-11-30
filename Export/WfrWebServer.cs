@@ -1846,6 +1846,7 @@ function loadBitmapIntoEditor(b) {
   if (b.recommendedGround !== undefined) selG.value = String(b.recommendedGround);
   if (b.recommendedPerIn !== undefined) document.getElementById('chkPerIn').checked = !!b.recommendedPerIn;
   toggleHostpool();
+  syncClosedBorder();
   drawLockEditor();
   closeSnipDrawer();
 }
@@ -1930,7 +1931,12 @@ function toggleHostpool() {
   document.getElementById('hostpoolRow').style.display =
     document.getElementById('selProfile').value === 'warren' ? 'block' : 'none';
 }
-document.getElementById('selProfile').onchange = toggleHostpool;
+function syncClosedBorder() {
+  // dungeon maps default to a closed rock frame; other profiles default to open edges
+  document.getElementById('chkClosed').checked = document.getElementById('selProfile').value === 'dungeon';
+}
+document.getElementById('selProfile').onchange = () => { toggleHostpool(); syncClosedBorder(); };
+syncClosedBorder();
 
 // Drag-and-drop PNG upload
 const dz = document.getElementById('dropzone');

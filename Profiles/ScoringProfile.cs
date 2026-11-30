@@ -677,6 +677,7 @@ public static class ProfileLibrary
                     WallRim = true,
                     AutoCropBorder = true,
                     KeepSolidBorder = true,
+                    ClosedBorder = true, // edges are rock, so rooms are never sliced open by the map frame (#17)
                     GenWidth = 48,
                     GenHeight = 32,
                     AxisXKey = "playable_cov_pct",
