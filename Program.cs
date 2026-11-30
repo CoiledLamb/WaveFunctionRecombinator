@@ -40,6 +40,10 @@ if (mode is "help" or "--help" or "-h")
       --confirm <N>                   Fresh rolls a candidate must win again on before taking a grid slot (default 20, 0 = off)
       --audit <N>                     Fresh rolls per elite after the search; pass rates print as a 95% range (default 100, 0 = skip)
 
+      wfr export --input <sample.png> [--n 3] [--sym 8] [--periodic-input true] [--periodic-output false] [--gen-w W --gen-h H] [--out <dir>]
+          Write <name>.wfr.json (precompiled patterns, weights, CSR adjacency), a Gumin samples.xml
+          and samples/<name>.png, ready for game engines or Maxim Gumin's WaveFunctionCollapse.
+
       wfr truthcheck --input <sample> [compile options] [--truth 500]
           Run a compile, then re-measure every elite and the original with --truth fresh
           collapses and print how far the reported pass rates sit from that truth.
@@ -472,6 +476,20 @@ if (mode == "truthcheck")
     Console.WriteLine($"  search {res.Elapsed.TotalSeconds:F1}s | whole run {runSec:F1}s | {res.TotalEvaluated} candidates | {res.TotalCollapses:N0} collapses | {res.FilledCells} elites");
     var t = TruthCheck.Run(res, truthRolls);
     TruthCheck.Print(t);
+    return;
+}
+
+if (mode == "export")
+{
+    var (profile, bmp, _, _) = PrepareCompile("export");
+    var bundle = EngineExport.Build(new EngineExport.Request(
+        bmp.Name, bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette, bmp.BackgroundColorIndex,
+        profile.PatternSize, profile.Symmetry, profile.PeriodicInput, profile.PeriodicOutput,
+        profile.GenWidth, profile.GenHeight, profile.GroundColor, profile.SkyColor, profile.ClosedBorder));
+    string exportDir = GetArg(args, "--out") ?? Path.Combine(outDir, "export", bundle.BaseName);
+    EngineExport.WriteTo(bundle, exportDir);
+    Console.WriteLine($"Exported {bundle.PatternCount} patterns (N={profile.PatternSize}, symmetry {profile.Symmetry}) to {exportDir}");
+    Console.WriteLine($"  {bundle.ModelFile}, {EngineExport.Bundle.XmlFile}, samples/{bundle.SampleFile}");
     return;
 }
 
