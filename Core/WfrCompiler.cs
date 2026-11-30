@@ -93,6 +93,8 @@ public sealed record WfrCompileResult(
     public int CapRedrawn { get; init; }
     /// <summary>Children still over the cap after every re-draw (evaluated as invalid).</summary>
     public int CapGaveUp { get; init; }
+    /// <summary>Children made by crossover (issue #4).</summary>
+    public int Crossed { get; init; }
 }
 
 /// <summary>Pass rate at one output size. <see cref="Clamped"/> means the size was shrunk to fit the solver.</summary>
@@ -131,6 +133,13 @@ public static class WfrCompiler
     public const double DefaultHeatBias = 0.0;
     /// <summary>Times a child over the pattern cap is re-drawn from its parent before it is given up on.</summary>
     public const int DefaultCapRedraws = 4;
+    /// <summary>
+    /// Screening stops a candidate after this many rolls if none passed (0 = never). Measured on the
+    /// shipped profiles: about 16% fewer collapses on repair, about none elsewhere, same elites.
+    /// </summary>
+    public const int DefaultZeroPassAbort = 4;
+    /// <summary>Share of children made by crossing two parents' edits instead of mutating one (issue #4).</summary>
+    public const double DefaultCrossoverRate = 0.15;
     /// <summary>Master seed of the search (the golden selftest numbers come from this one).</summary>
     public const ulong DefaultSeed = 20261128UL;
 
@@ -149,7 +158,10 @@ public static class WfrCompiler
         CancellationToken cancellationToken = default,
         double heatBias = DefaultHeatBias,
         ulong seed = DefaultSeed,
-        int capRedraws = DefaultCapRedraws)
+        int capRedraws = DefaultCapRedraws,
+        int zeroPassAbort = DefaultZeroPassAbort,
+        double crossoverRate = DefaultCrossoverRate,
+        IReadOnlyList<byte[]>? extraParents = null)
     {
         // Cancellation is checked between batches and by every parallel loop, so a stopped run
         // frees the cores within one batch instead of finishing the whole search.
@@ -163,7 +175,11 @@ public static class WfrCompiler
         }
 
         // Only auto-crop if no explicit lock mask was provided (so mask coordinates stay 1:1 aligned!)
-        var subject = (profile.AutoCropBorder && lockMask is null)
+        // Extra parents are in the input's coordinates, like a lock mask, so neither allows a crop.
+        bool hasExtra = extraParents is { Count: > 0 };
+        if (hasExtra && extraParents!.Any(p => p.Length != inputBitmap.Width * inputBitmap.Height))
+            throw new ArgumentException($"Every extra parent must be {inputBitmap.Width}x{inputBitmap.Height}, the input's size.");
+        var subject = (profile.AutoCropBorder && lockMask is null && !hasExtra)
             ? PngDecoder.AutoCropBorder(inputBitmap, margin: 1)
             : inputBitmap;
 
@@ -238,7 +254,13 @@ public static class WfrCompiler
 
         int capLimit = MaxPatternsAllowed(origPatterns);
         var capWs = new DeadPatternWorkspace();
-        int capRedrawn = 0, capGaveUp = 0;
+        int capRedrawn = 0, capGaveUp = 0, crossed = 0;
+        byte[][]? extra = hasExtra ? extraParents!.Select(p => (byte[])p.Clone()).ToArray() : null;
+        int extraCount = extra?.Length ?? 0;
+        if (extra is not null && lockMask is not null)
+            foreach (var px in extra)
+                for (int k = 0; k < px.Length; k++)
+                    if (lockMask[k]) px[k] = orig[k];
 
         var sw = Stopwatch.StartNew();
         var masterRng = new FastRng(seed);
@@ -323,6 +345,27 @@ public static class WfrCompiler
             {
                 seeds[i] = masterRng.NextU64();
                 var mrng = new FastRng(masterRng.NextU64());
+                // Crossover (issue #4): splice the edits of two parents. The pool is the archive plus any
+                // extra parents (e.g. the user's own hand-edited map of the same input).
+                int poolCount = filled.Count + extraCount;
+                if (crossoverRate > 0 && batchIdx > 0 && poolCount >= 2 && mrng.NextDouble() < crossoverRate)
+                {
+                    int ia = mrng.NextInt(poolCount);
+                    int ib = mrng.NextInt(poolCount - 1);
+                    if (ib >= ia) ib++;
+                    byte[] pa = ia < filled.Count ? filled[ia].Pixels : extra![ia - filled.Count];
+                    byte[] pb = ib < filled.Count ? filled[ib].Pixels : extra![ib - filled.Count];
+                    var child = Crossover(pa, pb, orig, lockMask, bw, bh, maxDiffs, ref mrng);
+                    bool fits = capRedraws <= 0
+                        || StaticDeadPatterns.Summarize(child, bw, bh, 0, 0, bw, bh, profile.Symmetry, profile.PeriodicInput, capWs).PatternCount <= capLimit;
+                    if (fits && !child.AsSpan().SequenceEqual(pa) && !child.AsSpan().SequenceEqual(pb))
+                    {
+                        candidates[i] = child;
+                        crossed++;
+                        continue;
+                    }
+                    // A child equal to a parent teaches nothing, and one over the cap is wasted: mutate instead.
+                }
                 byte[] parentPx;
                 double[]? parentHeat;
                 int maxOps;
@@ -359,7 +402,7 @@ public static class WfrCompiler
                 (i, _, ws) =>
                 {
                     var rng = new FastRng(seeds[i]);
-                    evals[i] = EvaluateCandidate(ctx, candidates[i], rolloutsPerCandidate, ref rng, ws, captureMedianSample: false);
+                    evals[i] = EvaluateCandidate(ctx, candidates[i], rolloutsPerCandidate, ref rng, ws, captureMedianSample: false, zeroPassAbortAfter: zeroPassAbort);
                     return ws;
                 },
                 _ => { }
@@ -546,6 +589,7 @@ public static class WfrCompiler
             TotalCollapses = totalCollapses,
             CapRedrawn = capRedrawn,
             CapGaveUp = capGaveUp,
+            Crossed = crossed,
         };
 
         if (auditRollouts > 0)
@@ -798,7 +842,8 @@ public static class WfrCompiler
         int rollouts,
         ref FastRng rng,
         OverlappingWorkspace ws,
-        bool captureMedianSample)
+        bool captureMedianSample,
+        int zeroPassAbortAfter = 0)
     {
         byte[] original = ctx.Orig;
         int origPatterns = ctx.OrigPatterns;
@@ -830,6 +875,13 @@ public static class WfrCompiler
 
         for (int r = 0; r < totalRuns; r++)
         {
+            // Screening only: a candidate that has failed every one of its first rolls is dropped now.
+            // It can't be valid anyway unless a later roll passes, and on hard inputs almost none do.
+            if (zeroPassAbortAfter > 0 && r >= zeroPassAbortAfter && successes == 0)
+            {
+                totalRuns = r;
+                break;
+            }
             bool ok;
             byte[] sym;
             UniversalMetrics.SingleRolloutMetrics m;
@@ -1225,6 +1277,109 @@ public static class WfrCompiler
             heat[i] = run;
         }
         return heat;
+    }
+
+    /// <summary>
+    /// Two-parent crossover on edit sets (issue #4). Each parent's edits are its pixels that differ from
+    /// <paramref name="original"/>, grouped into 8-connected clumps (a junction fix is usually a clump).
+    /// The child starts as the original and takes each clump of either parent with probability 1/2, where
+    /// a later clump overwrites an earlier one on overlap; if no clump was taken it takes one at random.
+    /// Locked pixels stay original and <paramref name="maxDiffs"/> is enforced by reverting random edits.
+    /// </summary>
+    internal static byte[] Crossover(byte[] a, byte[] b, byte[] original, bool[]? lockMask, int w, int h, int? maxDiffs, ref FastRng rng)
+    {
+        var child = (byte[])original.Clone();
+        var clumps = new List<(byte[] Src, List<int> Cells)>();
+        foreach (var src in rng.NextDouble() < 0.5 ? new[] { a, b } : new[] { b, a })
+        {
+            var seen = new bool[src.Length];
+            var stack = new Stack<int>();
+            for (int i = 0; i < src.Length; i++)
+            {
+                if (seen[i] || src[i] == original[i]) continue;
+                var cells = new List<int>();
+                seen[i] = true;
+                stack.Push(i);
+                while (stack.Count > 0)
+                {
+                    int c = stack.Pop();
+                    cells.Add(c);
+                    int cx = c % w, cy = c / w;
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            int nx = cx + dx, ny = cy + dy;
+                            if ((uint)nx >= (uint)w || (uint)ny >= (uint)h) continue;
+                            int n = ny * w + nx;
+                            if (!seen[n] && src[n] != original[n]) { seen[n] = true; stack.Push(n); }
+                        }
+                }
+                clumps.Add((src, cells));
+            }
+        }
+        if (clumps.Count == 0) return child;
+
+        int taken = 0;
+        foreach (var (src, cells) in clumps)
+        {
+            if (rng.NextDouble() >= 0.5) continue;
+            foreach (int c in cells) child[c] = src[c];
+            taken++;
+        }
+        if (taken == 0)
+        {
+            var (src, cells) = clumps[rng.NextInt(clumps.Count)];
+            foreach (int c in cells) child[c] = src[c];
+        }
+
+        if (lockMask is not null)
+            for (int i = 0; i < child.Length; i++)
+                if (lockMask[i]) child[i] = original[i];
+
+        if (maxDiffs is { } cap && cap > 0)
+        {
+            var diffIdx = new List<int>();
+            for (int i = 0; i < child.Length; i++)
+                if (child[i] != original[i]) diffIdx.Add(i);
+            while (diffIdx.Count > cap)
+            {
+                int pick = rng.NextInt(diffIdx.Count);
+                child[diffIdx[pick]] = original[diffIdx[pick]];
+                diffIdx[pick] = diffIdx[^1];
+                diffIdx.RemoveAt(diffIdx.Count - 1);
+            }
+        }
+        return child;
+    }
+
+    /// <summary>
+    /// Loads a hand-edited copy of the input (same size, same colors) for use as an extra crossover parent.
+    /// Colors are matched exactly against the input's palette; fully transparent pixels match the
+    /// transparent entry.
+    /// </summary>
+    public static byte[] LoadParentPng(string path, IndexedBitmap input)
+    {
+        var (w, h, rgba) = PngDecoder.LoadPng(path);
+        if (w != input.Width || h != input.Height)
+            throw new ArgumentException($"Parent {path} is {w}x{h}, expected {input.Width}x{input.Height} to match the input.");
+        var px = new byte[w * h];
+        for (int i = 0; i < w * h; i++)
+        {
+            byte al = rgba[i * 4 + 3];
+            int found = -1;
+            for (int k = 0; k < input.Palette.Length && found < 0; k++)
+            {
+                var c = input.Palette[k];
+                bool match = al < 128
+                    ? c.A < 128
+                    : c.A >= 128 && c.R == rgba[i * 4] && c.G == rgba[i * 4 + 1] && c.B == rgba[i * 4 + 2];
+                if (match) found = k;
+            }
+            if (found < 0)
+                throw new ArgumentException($"Parent {path} has a color at ({i % w},{i / w}) that the input doesn't use.");
+            px[i] = (byte)found;
+        }
+        return px;
     }
 
     /// <summary>Candidates whose model has more patterns than this are discarded without a roll.</summary>

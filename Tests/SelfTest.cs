@@ -196,6 +196,69 @@ public static class SelfTest
             Check(PassStats.Format(PassStats.Wilson(98, 100)) == "98% (93–99%, n=100)", "98/100 -> " + PassStats.Format(PassStats.Wilson(98, 100)));
             Check(PassStats.Format(PassStats.Wilson(0, 100))  == "0% (0–4%, n=100)",   "0/100 -> " + PassStats.Format(PassStats.Wilson(0, 100)));
         }),
+        ("crossover_takes_only_parent_edits", () =>
+        {
+            int w = 12, h = 10;
+            var orig = new byte[w * h];
+            var a = (byte[])orig.Clone(); var b = (byte[])orig.Clone();
+            a[2 * w + 2] = 1; a[2 * w + 3] = 1;        // clump in the top left
+            b[7 * w + 9] = 2; b[8 * w + 9] = 2;        // clump in the bottom right
+            b[2 * w + 2] = 3;                          // overlaps a's clump
+            var rng = new FastRng(5);
+            bool sawBoth = false;
+            for (int t = 0; t < 200; t++)
+            {
+                var c = WfrCompiler.Crossover(a, b, orig, null, w, h, null, ref rng);
+                int edits = 0;
+                for (int i = 0; i < c.Length; i++)
+                {
+                    if (c[i] == orig[i]) continue;
+                    edits++;
+                    Check(c[i] == a[i] || c[i] == b[i], $"pixel {i} came from neither parent");
+                }
+                Check(edits > 0, "a crossover child always keeps at least one clump");
+                if (c[7 * w + 9] == 2 && c[2 * w + 3] == 1) sawBoth = true;
+            }
+            Check(sawBoth, "clumps from both parents can meet in one child");
+        }),
+        ("crossover_respects_lock_and_cap", () =>
+        {
+            int w = 10, h = 10;
+            var orig = new byte[w * h];
+            var a = new byte[w * h]; var b = new byte[w * h];
+            for (int i = 0; i < a.Length; i++) { a[i] = 1; b[i] = 2; }
+            var lockMask = new bool[w * h];
+            for (int i = 0; i < w; i++) lockMask[i] = true;
+            var rng = new FastRng(9);
+            for (int t = 0; t < 50; t++)
+            {
+                var c = WfrCompiler.Crossover(a, b, orig, lockMask, w, h, 7, ref rng);
+                for (int i = 0; i < w; i++) Check(c[i] == 0, "locked row stays original");
+                Check(c.Count(v => v != 0) <= 7, "max diffs holds");
+            }
+        }),
+        ("extra_parent_joins_crossover", () =>
+        {
+            var bmp = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "inputs", "road_web_2color.png"), autoCropBorder: false);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null);
+            var hand = (byte[])bmp.Pixels.Clone();
+            for (int x = 3; x < 7; x++) hand[5 * bmp.Width + x] = (byte)(1 - hand[5 * bmp.Width + x]);
+            var r = WfrCompiler.Run(bmp, profile, iterations: 320, rolloutsPerCandidate: 2, quiet: true, confirmRollouts: 0, auditRollouts: 0,
+                crossoverRate: 1.0, extraParents: [hand]);
+            Check(r.Crossed > 0, $"crossover ran with a hand-edited parent ({r.Crossed})");
+            Check(r.Original.Width == bmp.Width && r.Original.Height == bmp.Height, "an extra parent turns auto-crop off");
+            Check(Throws<ArgumentException>(() => WfrCompiler.Run(bmp, profile, iterations: 8, quiet: true, confirmRollouts: 0, auditRollouts: 0, extraParents: [new byte[3]])),
+                "a parent of the wrong size is refused");
+        }),
+        ("zero_pass_abort_stops_early", () =>
+        {
+            // The noisy archipelago fails most rolls; with abort after 2, no all-fail eval spends more than 2.
+            var bmp = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "Tests", "fixtures", "archipelago_noisy.png"), autoCropBorder: false);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("clusters", 9, 45, null, null, null);
+            var full = WfrCompiler.Run(bmp, profile, iterations: 48, rolloutsPerCandidate: 10, quiet: true, confirmRollouts: 0, auditRollouts: 0, zeroPassAbort: 0);
+            var cut = WfrCompiler.Run(bmp, profile, iterations: 48, rolloutsPerCandidate: 10, quiet: true, confirmRollouts: 0, auditRollouts: 0, zeroPassAbort: 2);
+            Check(cut.TotalCollapses < full.TotalCollapses, $"abort saves rolls ({cut.TotalCollapses} vs {full.TotalCollapses})");
+        }),
         ("golden_network_192", () =>
         {
             var r = RunNetwork192();
