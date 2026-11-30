@@ -91,7 +91,7 @@ dotnet run -c Release -- compile --input inputs/sideview_platformer.png \
   --periodic-input false --ground 1
 ```
 
-Run `dotnet run -c Release -- help` for all CLI flags (`--sym 1|2|4|8`, `--periodic-input`, `--periodic-output`, `--ground`, `--lock-mask`, `--max-diffs`, `--min-size`, `--max-size`, `--gen-w`, `--gen-h`, `--confirm`, `--audit`, `--profile custom.json`). `truthcheck` takes the same flags plus `--truth N` and reports how far the run's pass rates sit from an N-roll re-measurement; `selftest` runs the built-in tests.
+Run `dotnet run -c Release -- help` for all CLI flags (`--sym 1|2|4|8`, `--periodic-input`, `--periodic-output`, `--ground`, `--sky`, `--closed`, `--lock-mask`, `--max-diffs`, `--min-size`, `--max-size`, `--gen-w`, `--gen-h`, `--confirm`, `--audit`, `--profile custom.json`). `truthcheck` takes the same flags plus `--truth N` and reports how far the run's pass rates sit from an N-roll re-measurement; `selftest` runs the built-in tests.
 
 ---
 

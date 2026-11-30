@@ -32,6 +32,24 @@ public sealed class OverlappingModel3x3
     public ulong[] BgCenterMask { get; }
 
     private ulong[]? _deadOnSide;
+    private ulong[]? _centerColorMasks;
+
+    /// <summary>
+    /// For each color c in 0..<see cref="ColorCount"/>-1, the patterns whose output symbol is c, one bitmask of
+    /// <see cref="Words"/> words per color.
+    /// </summary>
+    public ulong[] CenterColorMasks => _centerColorMasks ??= BuildCenterColorMasks();
+
+    private ulong[] BuildCenterColorMasks()
+    {
+        var mask = new ulong[Math.Max(ColorCount, 1) * Words];
+        for (int p = 0; p < PatternCount; p++)
+        {
+            int c = CenterSymbol[p];
+            if (c < ColorCount) mask[c * Words + (p >> 6)] |= 1UL << (p & 63);
+        }
+        return mask;
+    }
 
     /// <summary>
     /// Patterns with no possible neighbor on side d (<c>InitialCompatTemplate[p * 4 + d] == 0</c>), one
@@ -308,6 +326,19 @@ public sealed class OverlappingWorkspace
     /// </summary>
     public bool PreBanDeadPatterns = true;
 
+    /// <summary>
+    /// When true, picks the next cell with the pre-#17 linear scan (fresh tie-break noise for every cell on every
+    /// step) instead of the entropy heap. Only for reproducing older rollouts; the heap is faster on big maps.
+    /// </summary>
+    public bool LegacyEntropyScan;
+
+    // Entropy heap (#17): cells by entropy + tick-0 jitter. HeapPos is -1 for cells not in the heap.
+    public int[] HeapCells = [];
+    public int[] HeapPos = [];
+    public double[] HeapKey = [];
+    public double[] Jitter = [];
+    public int HeapCount;
+
     public void EnsureCapacity(int gridSize, int activeCount, int patternCount, int words)
     {
         if (GridToActive.Length < gridSize)
@@ -331,6 +362,10 @@ public sealed class OverlappingWorkspace
             EntropyCache = new double[gridSize];
             EntropyDirty = new bool[gridSize];
             Uncollapsed = new int[gridSize];
+            HeapCells = new int[gridSize];
+            HeapPos = new int[gridSize];
+            HeapKey = new double[gridSize];
+            Jitter = new double[gridSize];
         }
 
         int needCompat = activeCount * patternCount * 4;
@@ -364,7 +399,8 @@ public static class OverlappingWfcSolver
         out byte[] symbols,
         bool periodic = false,
         bool copyOutput = false,
-        int groundColor = -1)
+        int groundColor = -1,
+        BorderPins border = default)
     {
         int gridN = width * height;
         int pCount = model.PatternCount;
@@ -375,7 +411,7 @@ public static class OverlappingWfcSolver
         var a2g = ws.ActiveToGrid;
         for (int i = 0; i < gridN; i++) { g2a[i] = i; a2g[i] = i; }
 
-        return RunAc4Core(model, gridN, gridN, width, height, maskCells: null, periodic, groundColor, ref rng, ws, out symbols, copyOutput);
+        return RunAc4Core(model, gridN, gridN, width, height, maskCells: null, periodic, border.WithGroundFallback(groundColor), ref rng, ws, out symbols, copyOutput);
     }
 
     /// <summary>
@@ -392,7 +428,8 @@ public static class OverlappingWfcSolver
         out List<byte[]> rgbFrames,
         bool periodic = false,
         int groundColor = -1,
-        int maxFrames = 44)
+        int maxFrames = 44,
+        BorderPins border = default)
     {
         int gridN = width * height;
         int pCount = model.PatternCount;
@@ -406,7 +443,7 @@ public static class OverlappingWfcSolver
         rgbFrames = new List<byte[]>(maxFrames + 2);
         int stride = Math.Max(1, gridN / Math.Max(8, maxFrames));
         return RunAc4Core(
-            model, gridN, gridN, width, height, maskCells: null, periodic, groundColor,
+            model, gridN, gridN, width, height, maskCells: null, periodic, border.WithGroundFallback(groundColor),
             ref rng, ws, out symbols, copyOutput: true,
             pinnedSymbols: null, pinFlags: null,
             traceRgbFrames: rgbFrames, tracePalette: palette, traceStride: stride);
@@ -429,7 +466,8 @@ public static class OverlappingWfcSolver
         OverlappingWorkspace ws,
         out byte[] nextSymbols,
         bool periodic = false,
-        int groundColor = -1)
+        int groundColor = -1,
+        BorderPins border = default)
     {
         int gridN = width * height;
         int pCount = model.PatternCount;
@@ -451,7 +489,7 @@ public static class OverlappingWfcSolver
         }
 
         return RunAc4Core(
-            model, gridN, gridN, width, height, maskCells: null, periodic, groundColor,
+            model, gridN, gridN, width, height, maskCells: null, periodic, border.WithGroundFallback(groundColor),
             ref rng, ws, out nextSymbols, copyOutput: true,
             pinnedSymbols: currentSymbols, pinFlags: pinFlags);
     }
@@ -509,7 +547,7 @@ public static class OverlappingWfcSolver
             return true;
         }
 
-        return RunAc4Core(model, gridN, activeN, w, h, maskCells, periodic: false, groundColor: -1, ref rng, ws, out symbols, copyOutput);
+        return RunAc4Core(model, gridN, activeN, w, h, maskCells, periodic: false, border: default, ref rng, ws, out symbols, copyOutput);
     }
 
     private static bool RunAc4Core(
@@ -520,7 +558,7 @@ public static class OverlappingWfcSolver
         int h,
         MaskCell[]? maskCells,
         bool periodic,
-        int groundColor,
+        BorderPins border,
         ref FastRng rng,
         OverlappingWorkspace ws,
         out byte[] symbols,
@@ -568,28 +606,11 @@ public static class OverlappingWfcSolver
 
         int stackTop = 0;
 
-        // Tick-0 ground pinning for side-view platformers / building facades (pins bottom row to groundColor)
-        if (maskCells is null && groundColor >= 0 && groundColor < model.ColorCount)
+        // Tick-0 border pins (closed frame, sky row, ground row) for open maps
+        if (maskCells is null && !border.IsEmpty && !PinBorder(model, ws, border, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h))
         {
-            byte gc = (byte)groundColor;
-            int bottomRowStart = (h - 1) * w;
-            for (int x = 0; x < w; x++)
-            {
-                int ai = g2a[bottomRowStart + x];
-                if (ai < 0) continue;
-                for (int p = 0; p < pCount; p++)
-                {
-                    if (model.CenterSymbol[p] != gc)
-                    {
-                        if (!Ban(model, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, ai, p))
-                        {
-                            LogTickZero(ws, model, a2g, w, h, ai, p, ContradictionCause.Pin);
-                            symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
-                            return false;
-                        }
-                    }
-                }
-            }
+            symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
+            return false;
         }
 
         // Tick-0 boundary pinning when running inside a mask (e.g. Qud canyon cliff shell)
@@ -690,66 +711,94 @@ public static class OverlappingWfcSolver
         if (traceRgbFrames is not null && tracePalette is not null)
             traceRgbFrames.Add(CaptureSuperpositionRgb(model, alive, pops, activeN, gridN, a2g, words, tracePalette));
 
+        // Observation order: lowest entropy first, ties broken by per-cell jitter drawn once at tick 0 and kept in an
+        // indexed min-heap (#17). LegacyEntropyScan restores the old linear scan with fresh noise every step.
+        bool useHeap = !ws.LegacyEntropyScan;
         var uncol = ws.Uncollapsed;
         int uncolCount = 0;
-        for (int ai = 0; ai < activeN; ai++)
+        if (useHeap)
         {
-            int pop = pops[ai];
-            if (pop == 0)
+            if (!EntropyHeap.Build(ws, pops, sumW, sumWLW, entDirty, activeN, ref rng))
             {
                 symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
                 return false;
             }
-            if (pop > 1) uncol[uncolCount++] = ai;
+        }
+        else
+        {
+            for (int ai = 0; ai < activeN; ai++)
+            {
+                int pop = pops[ai];
+                if (pop == 0)
+                {
+                    symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
+                    return false;
+                }
+                if (pop > 1) uncol[uncolCount++] = ai;
+            }
         }
 
         int observeSteps = 0;
-        while (uncolCount > 0)
+        while (true)
         {
-            int bestPos = -1;
             int bestAi = -1;
-            double bestEnt = double.PositiveInfinity;
-
-            for (int k = 0; k < uncolCount; )
+            if (useHeap)
             {
-                int ai = uncol[k];
-                int pop = pops[ai];
-                if (pop <= 1)
+                bestAi = EntropyHeap.Next(ws, pops, sumW, sumWLW, entDirty, activeN);
+                if (bestAi == EntropyHeap.Emptied)
                 {
-                    if (pop == 0)
-                    {
-                        symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
-                        return false;
-                    }
-                    uncol[k] = uncol[--uncolCount];
-                    continue;
+                    symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
+                    return false;
                 }
-
-                double e;
-                if (!entDirty[ai])
-                {
-                    e = entVal[ai];
-                }
-                else
-                {
-                    double sw = sumW[ai];
-                    e = sw > 1e-12 ? Math.Log(sw) - (sumWLW[ai] / sw) : 0.0;
-                    entVal[ai] = e;
-                    entDirty[ai] = false;
-                }
-
-                double noisy = e + rng.NextDouble() * 1e-4;
-                if (noisy < bestEnt)
-                {
-                    bestEnt = noisy;
-                    bestAi = ai;
-                    bestPos = k;
-                }
-                k++;
+                if (bestAi < 0) break;
             }
+            else
+            {
+                if (uncolCount == 0) break;
+                int bestPos = -1;
+                double bestEnt = double.PositiveInfinity;
 
-            if (bestAi == -1) break;
-            uncol[bestPos] = uncol[--uncolCount];
+                for (int k = 0; k < uncolCount; )
+                {
+                    int ai = uncol[k];
+                    int pop = pops[ai];
+                    if (pop <= 1)
+                    {
+                        if (pop == 0)
+                        {
+                            symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
+                            return false;
+                        }
+                        uncol[k] = uncol[--uncolCount];
+                        continue;
+                    }
+
+                    double e;
+                    if (!entDirty[ai])
+                    {
+                        e = entVal[ai];
+                    }
+                    else
+                    {
+                        double sw = sumW[ai];
+                        e = sw > 1e-12 ? Math.Log(sw) - (sumWLW[ai] / sw) : 0.0;
+                        entVal[ai] = e;
+                        entDirty[ai] = false;
+                    }
+
+                    double noisy = e + rng.NextDouble() * 1e-4;
+                    if (noisy < bestEnt)
+                    {
+                        bestEnt = noisy;
+                        bestAi = ai;
+                        bestPos = k;
+                    }
+                    k++;
+                }
+
+                if (bestAi == -1) break;
+                uncol[bestPos] = uncol[--uncolCount];
+            }
 
             int bOff = bestAi * words;
             double pick = rng.NextDouble() * Math.Max(1e-12, sumW[bestAi]);
@@ -941,6 +990,86 @@ public static class OverlappingWfcSolver
         log.Record(model.PatternCount, w, h, new ContradictionEvent(gi % w, gi / w, p, -1, -1, -1, -1, 0, cause));
     }
 
+    /// <summary>
+    /// Tick 0: on every border cell the pins name a color for, bans each pattern whose output symbol is another
+    /// color. Walks the top row, the bottom row, then the left and right columns, so a bottom-row-only pin bans
+    /// in the same order the old ground-row loop did.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool PinBorder(
+        OverlappingModel3x3 model,
+        OverlappingWorkspace ws,
+        BorderPins border,
+        ulong[] alive,
+        int[] pops,
+        double[] sumW,
+        double[] sumWLW,
+        bool[] entDirty,
+        int[] banCell,
+        int[] banPat,
+        ref int stackTop,
+        int[] g2a,
+        int[] a2g,
+        int w,
+        int h)
+    {
+        int bg = model.BackgroundColor;
+        for (int y = 0; y < h; y++)
+        {
+            bool edgeRow = y == 0 || y == h - 1;
+            int step = edgeRow || w == 1 ? 1 : w - 1;
+            for (int x = 0; x < w; x += step)
+            {
+                int color = border.ColorAt(x, y, w, h, bg);
+                if (color < 0 || color >= model.ColorCount) continue; // out-of-palette pins are ignored, as ground was
+                int ai = g2a[y * w + x];
+                if (ai < 0) continue;
+                if (!PinCellToColor(model, ws, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, a2g, w, h, ai, color))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool PinCellToColor(
+        OverlappingModel3x3 model,
+        OverlappingWorkspace ws,
+        ulong[] alive,
+        int[] pops,
+        double[] sumW,
+        double[] sumWLW,
+        bool[] entDirty,
+        int[] banCell,
+        int[] banPat,
+        ref int stackTop,
+        int[] a2g,
+        int w,
+        int h,
+        int ai,
+        int color)
+    {
+        int words = model.Words;
+        var keep = model.CenterColorMasks;
+        int kOff = color * words;
+        int aOff = ai * words;
+        for (int wd = 0; wd < words; wd++)
+        {
+            ulong toBan = alive[aOff + wd] & ~keep[kOff + wd];
+            int baseId = wd << 6;
+            while (toBan != 0)
+            {
+                int p = baseId + BitOperations.TrailingZeroCount(toBan);
+                toBan &= toBan - 1;
+                if (!Ban(model, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, ai, p))
+                {
+                    LogTickZero(ws, model, a2g, w, h, ai, p, ContradictionCause.Pin);
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool PreBanDead(
         OverlappingModel3x3 model,
@@ -1106,5 +1235,139 @@ public static class OverlappingWfcSolver
             }
         }
         return true;
+    }
+}
+
+/// <summary>
+/// Indexed binary min-heap over cells keyed by Shannon entropy plus a per-cell jitter drawn once at tick 0 (#17).
+/// Keys are refreshed after each propagation from <c>EntropyDirty</c>, which <c>Ban</c> already sets, so the AC-4 hot
+/// loop is unchanged; finding the dirty cells is one vectorized byte scan instead of a log, a random draw and a
+/// compare for every open cell.
+/// </summary>
+internal static class EntropyHeap
+{
+    public const int Emptied = -2;
+
+    private static double Entropy(double sw, double swlw) => sw > 1e-12 ? Math.Log(sw) - (swlw / sw) : 0.0;
+
+    /// <summary>Draws the jitter, clears the dirty flags and heapifies every open cell. False if a cell is already empty.</summary>
+    public static bool Build(OverlappingWorkspace ws, int[] pops, double[] sumW, double[] sumWLW, bool[] entDirty, int activeN, ref FastRng rng)
+    {
+        var cells = ws.HeapCells;
+        var pos = ws.HeapPos;
+        var key = ws.HeapKey;
+        var jitter = ws.Jitter;
+        int n = 0;
+        for (int ai = 0; ai < activeN; ai++)
+        {
+            jitter[ai] = rng.NextDouble() * 1e-4;
+            entDirty[ai] = false;
+            int pop = pops[ai];
+            if (pop == 0) return false;
+            if (pop > 1)
+            {
+                key[ai] = Entropy(sumW[ai], sumWLW[ai]) + jitter[ai];
+                pos[ai] = n;
+                cells[n++] = ai;
+            }
+            else pos[ai] = -1;
+        }
+        ws.HeapCount = n;
+        for (int i = (n >> 1) - 1; i >= 0; i--) SiftDown(cells, pos, key, n, i);
+        return true;
+    }
+
+    /// <summary>
+    /// Refreshes every cell the last propagation touched, then pops the lowest-entropy open cell.
+    /// Returns the cell, -1 when every cell is collapsed, or <see cref="Emptied"/> if a cell has no pattern left.
+    /// </summary>
+    public static int Next(OverlappingWorkspace ws, int[] pops, double[] sumW, double[] sumWLW, bool[] entDirty, int activeN)
+    {
+        var cells = ws.HeapCells;
+        var pos = ws.HeapPos;
+        var key = ws.HeapKey;
+        var jitter = ws.Jitter;
+        int n = ws.HeapCount;
+
+        var dirty = System.Runtime.InteropServices.MemoryMarshal.AsBytes(entDirty.AsSpan(0, activeN));
+        int at = 0;
+        while (true)
+        {
+            int k = dirty.Slice(at).IndexOfAnyExcept((byte)0);
+            if (k < 0) break;
+            int ai = at + k;
+            at = ai + 1;
+            dirty[ai] = 0;
+            int pop = pops[ai];
+            int i = pos[ai];
+            if (pop <= 1)
+            {
+                if (pop == 0) { ws.HeapCount = n; return Emptied; }
+                if (i >= 0) Remove(cells, pos, key, ref n, i);
+                continue;
+            }
+            if (i < 0) continue; // already observed (its entry was popped); cannot happen while pop > 1, but stay safe
+            double nk = Entropy(sumW[ai], sumWLW[ai]) + jitter[ai];
+            double old = key[ai];
+            key[ai] = nk;
+            if (nk < old) SiftUp(cells, pos, key, i);
+            else if (nk > old) SiftDown(cells, pos, key, n, i);
+        }
+
+        if (n == 0) { ws.HeapCount = 0; return -1; }
+        int best = cells[0];
+        Remove(cells, pos, key, ref n, 0);
+        ws.HeapCount = n;
+        return best;
+    }
+
+    private static void Remove(int[] cells, int[] pos, double[] key, ref int n, int i)
+    {
+        int gone = cells[i];
+        pos[gone] = -1;
+        n--;
+        if (i == n) return;
+        int last = cells[n];
+        cells[i] = last;
+        pos[last] = i;
+        if (i > 0 && key[last] < key[cells[(i - 1) >> 1]]) SiftUp(cells, pos, key, i);
+        else SiftDown(cells, pos, key, n, i);
+    }
+
+    private static void SiftUp(int[] cells, int[] pos, double[] key, int i)
+    {
+        int c = cells[i];
+        double ck = key[c];
+        while (i > 0)
+        {
+            int parent = (i - 1) >> 1;
+            int pc = cells[parent];
+            if (key[pc] <= ck) break;
+            cells[i] = pc;
+            pos[pc] = i;
+            i = parent;
+        }
+        cells[i] = c;
+        pos[c] = i;
+    }
+
+    private static void SiftDown(int[] cells, int[] pos, double[] key, int n, int i)
+    {
+        int c = cells[i];
+        double ck = key[c];
+        while (true)
+        {
+            int l = 2 * i + 1;
+            if (l >= n) break;
+            int r = l + 1;
+            int m = r < n && key[cells[r]] < key[cells[l]] ? r : l;
+            int mc = cells[m];
+            if (key[mc] >= ck) break;
+            cells[i] = mc;
+            pos[mc] = i;
+            i = m;
+        }
+        cells[i] = c;
+        pos[c] = i;
     }
 }

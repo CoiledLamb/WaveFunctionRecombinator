@@ -13,6 +13,12 @@ public sealed record ProfileTargetConfig
     public bool PeriodicInput { get; init; } = true;
     public bool PeriodicOutput { get; init; } = false;
     public int GroundColor { get; init; } = -1; // -1 = disabled; >= 0 pins bottom row to that color index
+    public int SkyColor { get; init; } = -1;    // -1 = disabled; >= 0 pins top row to that color index
+    public bool ClosedBorder { get; init; } = false; // pin every edge cell to the background color (sky/ground rows win where set)
+
+    /// <summary>The border pins open-map solves use, from <see cref="GroundColor"/>, <see cref="SkyColor"/> and <see cref="ClosedBorder"/>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public BorderPins Border => BorderPins.FromSettings(GroundColor, SkyColor, ClosedBorder);
     public int FloorColor { get; init; } = -1;  // -1 = any non-bg pixel is foreground (or inferred when WallRim); >= 0 = wall-rim dungeon mode (only FloorColor is walkable)
     public int WallColor { get; init; } = -1;   // -1 = inferred from the picture (the color rimming the floor); >= 0 = explicit wall-rim wall
     public int BgColor { get; init; } = -1;     // -1 = detected from the border; >= 0 = explicit background color index
@@ -660,6 +666,7 @@ public static class ProfileLibrary
                     WallRim = true,
                     AutoCropBorder = true,
                     KeepSolidBorder = true,
+                    ClosedBorder = true, // edges are rock, so rooms are never sliced open by the map frame (#17)
                     GenWidth = 48,
                     GenHeight = 32,
                     AxisXKey = "playable_cov_pct",

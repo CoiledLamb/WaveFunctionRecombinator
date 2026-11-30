@@ -170,7 +170,7 @@ public static class WfrCompiler
 
         if (!quiet)
         {
-            Console.WriteLine($"  [Baseline] {subject.Name} ({bw}x{bh}, {kColors} colors, sym={profile.Symmetry}, perIn={profile.PeriodicInput}, perOut={profile.PeriodicOutput}, ground={profile.GroundColor}, locked={lockedCount}px)");
+            Console.WriteLine($"  [Baseline] {subject.Name} ({bw}x{bh}, {kColors} colors, sym={profile.Symmetry}, perIn={profile.PeriodicInput}, perOut={profile.PeriodicOutput}, border={profile.Border}, locked={lockedCount}px)");
             Console.WriteLine($"    patterns={origEval.PatternCount} | pass={origEval.SuccessRate * 100:F1}% | {profile.AxisXKey}={origEval.AxisX:F2} | {profile.AxisYKey}={origEval.AxisY:F2} | fitness={origEval.Fitness:F1}");
         }
 
@@ -231,7 +231,7 @@ public static class WfrCompiler
                     {
                         bool ok = isCanyon
                             ? OverlappingWfcSolver.SolveInCanyon(pModel, canyons![0], ref pRng, baseWs, out var s, copyOutput: true)
-                            : OverlappingWfcSolver.SolveOpen(pModel, liveSampleW, liveSampleH, ref pRng, baseWs, out s, periodic: profile.PeriodicOutput, copyOutput: true, groundColor: profile.GroundColor);
+                            : OverlappingWfcSolver.SolveOpen(pModel, liveSampleW, liveSampleH, ref pRng, baseWs, out s, periodic: profile.PeriodicOutput, copyOutput: true, border: profile.Border);
                         if (ok) { lastPreviewSample = s; lastPreviewBmp = best.Pixels; break; }
                     }
                 }
@@ -444,7 +444,7 @@ public static class WfrCompiler
                     var rolls = new List<(double Score, byte[] Pixels, string Label)>();
                     for (int a = 0; a < 12 && rolls.Count < 5; a++)
                     {
-                        if (OverlappingWfcSolver.SolveOpen(model, swW, swH, ref rng, ws, out byte[] sym, periodic: profile.PeriodicOutput, copyOutput: true, groundColor: profile.GroundColor))
+                        if (OverlappingWfcSolver.SolveOpen(model, swW, swH, ref rng, ws, out byte[] sym, periodic: profile.PeriodicOutput, copyOutput: true, border: profile.Border))
                         {
                             var st = profile.FloorColor >= 0 && profile.FloorColor < kColors
                                 ? UniversalMetrics.AnalyzeDungeonOpen(sym, swW, swH, kColors, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry)
@@ -617,7 +617,7 @@ public static class WfrCompiler
                     // One stream per roll, derived from the scale's seed, so the answer does not
                     // depend on how rolls are spread over threads.
                     var rng = new FastRng(scaleSeed ^ ((ulong)(r + 1) * 0x9E3779B97F4A7C15UL));
-                    if (OverlappingWfcSolver.SolveOpen(model, gw, gh, ref rng, st.Ws, out byte[] _, periodic: profile.PeriodicOutput, copyOutput: false, groundColor: profile.GroundColor))
+                    if (OverlappingWfcSolver.SolveOpen(model, gw, gh, ref rng, st.Ws, out byte[] _, periodic: profile.PeriodicOutput, copyOutput: false, border: profile.Border))
                         st.Passes++;
                     return st;
                 },
@@ -778,7 +778,7 @@ public static class WfrCompiler
             }
             else
             {
-                ok = OverlappingWfcSolver.SolveOpen(model, genW, genH, ref rng, ws, out sym, periodic: profile.PeriodicOutput, copyOutput: captureMedianSample, groundColor: profile.GroundColor);
+                ok = OverlappingWfcSolver.SolveOpen(model, genW, genH, ref rng, ws, out sym, periodic: profile.PeriodicOutput, copyOutput: captureMedianSample, border: profile.Border);
                 if (!ok) continue;
                 m = profile.FloorColor >= 0 && profile.FloorColor < colorCount
                     ? UniversalMetrics.AnalyzeDungeonOpen(sym, genW, genH, colorCount, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry)

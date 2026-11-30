@@ -23,6 +23,8 @@ if (mode is "help" or "--help" or "-h")
       --periodic-input <true|false>   Wrap sample PNG edges when extracting 3x3 patches
       --periodic-output <true|false>  Wrap generated map edges (for seamless tileable outputs)
       --ground <color_index>          Pin bottom row to color index (side-view platformers/facades)
+      --sky <color_index>             Pin top row to color index
+      --closed <true|false>           Pin every edge of generated maps to the background color (closed dungeon frame; sky/ground rows win)
       --bg-color <color_index>        Background color (default: the most common border color)
       --floor-color <color_index>     Walkable floor for wall-rim scoring (default: found from the picture; turns on dungeon scoring)
       --wall-color <color_index>      Wall rim color (default: the color that rims the floor)
@@ -50,6 +52,12 @@ if (mode is "help" or "--help" or "-h")
 if (mode == "rollout-bench")
 {
     RolloutBench.Run(args.Length > 1 ? int.Parse(args[1]) : 5);
+    return;
+}
+
+if (mode == "entropy-bench")
+{
+    EntropyBench.Run(args.Length > 1 ? int.Parse(args[1]) : 3);
     return;
 }
 
@@ -83,6 +91,8 @@ int? maxDiffs = GetArg(args, "--max-diffs") is { } md ? int.Parse(md) : null;
 bool? perInOverride = GetArg(args, "--periodic-input") is { } pi ? bool.Parse(pi) : null;
 bool? perOutOverride = GetArg(args, "--periodic-output") is { } po ? bool.Parse(po) : null;
 int? groundOverride = GetArg(args, "--ground") is { } gc ? int.Parse(gc) : null;
+int? skyOverride = GetArg(args, "--sky") is { } skc ? int.Parse(skc) : null;
+bool? closedOverride = GetArg(args, "--closed") is { } cb ? bool.Parse(cb) : null;
 int? bgColorOverride = GetArg(args, "--bg-color") is { } bgc ? int.Parse(bgc) : null;
 int? floorColorOverride = GetArg(args, "--floor-color") is { } fc ? int.Parse(fc) : null;
 int? wallColorOverride = GetArg(args, "--wall-color") is { } wc ? int.Parse(wc) : null;
@@ -423,6 +433,8 @@ if (mode == "recombine-canyon")
         bgColor: bgColorOverride, floorColor: floorColorOverride, wallColor: wallColorOverride,
         canyon: args.Any(a => a.Equals("--canyon", StringComparison.OrdinalIgnoreCase)));
     if (noCrop) profile = profile with { AutoCropBorder = false };
+    if (skyOverride is { } skyC) profile = profile with { SkyColor = skyC };
+    if (closedOverride is { } closedB) profile = profile with { ClosedBorder = closedB };
 
     IndexedBitmap bmp = inputPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
         ? PngDecoder.LoadIndexedPng(inputPath, autoCropBorder: false)

@@ -114,6 +114,8 @@ public static class WfrWebServer
         public bool PeriodicInput { get; set; } = true;
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
+        public int SkyColor { get; set; } = -1;
+        public bool ClosedBorder { get; set; }
         /// <summary>Wall-rim floor / wall color (-1 = found from the picture).</summary>
         public int FloorColor { get; set; } = -1;
         public int WallColor { get; set; } = -1;
@@ -147,6 +149,8 @@ public static class WfrWebServer
         public bool PeriodicInput { get; set; } = true;
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
+        public int SkyColor { get; set; } = -1;
+        public bool ClosedBorder { get; set; }
         public int FloorColor { get; set; } = -1;
         public int WallColor { get; set; } = -1;
         public int GenW { get; set; } = 44;
@@ -167,6 +171,8 @@ public static class WfrWebServer
         public bool PeriodicInput { get; set; } = true;
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
+        public int SkyColor { get; set; } = -1;
+        public bool ClosedBorder { get; set; }
         public int GenW { get; set; } = 44;
         public int GenH { get; set; } = 30;
     }
@@ -183,6 +189,8 @@ public static class WfrWebServer
         public bool PeriodicInput { get; set; } = true;
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
+        public int SkyColor { get; set; } = -1;
+        public bool ClosedBorder { get; set; }
         public int MapW { get; set; } = 44;
         public int MapH { get; set; } = 30;
         public int[] CurrentMap { get; set; } = [];
@@ -412,7 +420,7 @@ public static class WfrWebServer
                 bool ok = false;
                 for (int attempt = 0; attempt < 6; attempt++)
                 {
-                    if (OverlappingWfcSolver.SolveOpenTrace(model, gw, gh, pal, ref rng, ws, out var sym, out var rf, periodic: req.PeriodicOutput, groundColor: req.GroundColor, maxFrames: 42))
+                    if (OverlappingWfcSolver.SolveOpenTrace(model, gw, gh, pal, ref rng, ws, out var sym, out var rf, periodic: req.PeriodicOutput, maxFrames: 42, border: BorderPins.FromSettings(req.GroundColor, req.SkyColor, req.ClosedBorder)))
                     {
                         ok = true; finalSym = sym; frames = rf; break;
                     }
@@ -464,7 +472,7 @@ public static class WfrWebServer
                 {
                     px = 1 + rng.NextInt(Math.Max(1, mw - pw - 2));
                     py = 1 + rng.NextInt(Math.Max(1, mh - ph - 2));
-                    if (OverlappingWfcSolver.ResamplePatch(model, mw, mh, curMap, px, py, pw, ph, ref rng, ws, out var nm, periodic: req.PeriodicOutput, groundColor: req.GroundColor))
+                    if (OverlappingWfcSolver.ResamplePatch(model, mw, mh, curMap, px, py, pw, ph, ref rng, ws, out var nm, periodic: req.PeriodicOutput, border: BorderPins.FromSettings(req.GroundColor, req.SkyColor, req.ClosedBorder)))
                     {
                         // Prefer a patch that actually changed at least 2 tiles
                         int changed = 0;
@@ -566,7 +574,7 @@ public static class WfrWebServer
                     {
                         int gw = Math.Clamp(req.GenW, 12, 96);
                         int gh = Math.Clamp(req.GenH, 12, 64);
-                        if (OverlappingWfcSolver.SolveOpen(model, gw, gh, ref rng, ws, out byte[] sym, periodic: req.PeriodicOutput, copyOutput: true, groundColor: req.GroundColor))
+                        if (OverlappingWfcSolver.SolveOpen(model, gw, gh, ref rng, ws, out byte[] sym, periodic: req.PeriodicOutput, copyOutput: true, border: BorderPins.FromSettings(req.GroundColor, req.SkyColor, req.ClosedBorder)))
                         {
                             passed++;
                             int[]? novel = origCodes is not null
@@ -850,7 +858,12 @@ public static class WfrWebServer
             floorColor: req.FloorColor >= 0 ? req.FloorColor : null,
             wallColor: req.WallColor >= 0 ? req.WallColor : null,
             canyon: req.Canyon);
-        return profile with { AutoCropBorder = req.AutoCrop && (req.LockMask is null || !req.LockMask.Any(x => x)) };
+        return profile with
+        {
+            AutoCropBorder = req.AutoCrop && (req.LockMask is null || !req.LockMask.Any(x => x)),
+            SkyColor = req.SkyColor,
+            ClosedBorder = req.ClosedBorder
+        };
     }
 
     private static WfrCompileResult RunCompile(CompileRequestDto req, string? defaultHostpool, int auditRollouts, CancellationToken cancellationToken, Action<WfrProgressSnapshot>? onProgress)
@@ -1757,6 +1770,10 @@ public static class WfrWebServer
             <select id="selGround"><option value="-1">none</option></select>
           </div>
           <div class="field">
+            <label for="selSky">sky row pin</label>
+            <select id="selSky"><option value="-1">none</option></select>
+          </div>
+          <div class="field">
             <label for="selBg">background</label>
             <select id="selBg"></select>
           </div>
@@ -1792,6 +1809,7 @@ public static class WfrWebServer
         <div class="checks">
           <label><input type="checkbox" id="chkPerIn" checked> periodic input</label>
           <label><input type="checkbox" id="chkPerOut"> periodic output</label>
+          <label><input type="checkbox" id="chkClosed"> closed border</label>
           <label><input type="checkbox" id="chkCrop"> auto-crop border</label>
         </div>
       </details>
@@ -1948,7 +1966,7 @@ document.getElementById('selBg').addEventListener('change', e => { if (currentBm
 // name a color are kept.
 function setColorOptions(pal, reset) {
   const colorOpts = pal.map((c, i) => `<option value="${i}">${colorLabel(c, i)}</option>`).join('');
-  for (const [id, first] of [['selGround', '<option value="-1">none</option>'], ['selBg', ''], ['selFloor', '<option value="-1">auto</option>'], ['selWall', '<option value="-1">auto</option>']]) {
+  for (const [id, first] of [['selGround', '<option value="-1">none</option>'], ['selSky', '<option value="-1">none</option>'], ['selBg', ''], ['selFloor', '<option value="-1">auto</option>'], ['selWall', '<option value="-1">auto</option>']]) {
     const sel = document.getElementById(id), keep = sel.value;
     sel.innerHTML = first + colorOpts;
     if (!reset && Number(keep) < pal.length) sel.value = keep;
@@ -1972,6 +1990,7 @@ function loadBitmapIntoEditor(b) {
   if (b.recommendedSym) document.getElementById('selSym').value = String(b.recommendedSym);
   if (b.recommendedGround !== undefined) selG.value = String(b.recommendedGround);
   if (b.recommendedPerIn !== undefined) document.getElementById('chkPerIn').checked = !!b.recommendedPerIn;
+  syncClosedBorder();
   renderSwatches();
   drawLockEditor();
   scheduleJunctionCheck();
@@ -2771,6 +2790,12 @@ document.getElementById('btnClearLock').onclick = () => {
   drawLockEditor();
 };
 
+function syncClosedBorder() {
+  // dungeon maps default to a closed rock frame; other profiles default to open edges
+  document.getElementById('chkClosed').checked = document.getElementById('selProfile').value === 'dungeon';
+}
+document.getElementById('selProfile').addEventListener('change', syncClosedBorder);
+syncClosedBorder();
 
 // Drag-and-drop PNG upload
 const dz = document.getElementById('dropzone');
@@ -3099,6 +3124,8 @@ document.getElementById('btnRun').onclick = async () => {
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
       groundColor: Number(document.getElementById('selGround').value),
+      skyColor: Number(document.getElementById('selSky').value),
+      closedBorder: document.getElementById('chkClosed').checked,
       floorColor: Number(document.getElementById('selFloor').value),
       wallColor: Number(document.getElementById('selWall').value),
       autoCrop: document.getElementById('chkCrop').checked,
@@ -3225,6 +3252,8 @@ async function runSizeCheck() {
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
       groundColor: Number(document.getElementById('selGround').value),
+      skyColor: Number(document.getElementById('selSky').value),
+      closedBorder: document.getElementById('chkClosed').checked,
       minSize: Number(document.getElementById('inMinSize').value),
       maxSize: Number(document.getElementById('inMaxSize').value),
       genW: Number(document.getElementById('inGenW').value),
@@ -3596,6 +3625,8 @@ async function runReroll(useSolved) {
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
       groundColor: Number(document.getElementById('selGround').value),
+      skyColor: Number(document.getElementById('selSky').value),
+      closedBorder: document.getElementById('chkClosed').checked,
       floorColor: lastResult.floorColor ?? -1,
       wallColor: lastResult.wallColor ?? -1,
       genW: Number(document.getElementById('inGenW').value),
@@ -3695,6 +3726,8 @@ document.getElementById('btnWatchCollapse').onclick = async () => {
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
       groundColor: Number(document.getElementById('selGround').value),
+      skyColor: Number(document.getElementById('selSky').value),
+      closedBorder: document.getElementById('chkClosed').checked,
       genW: Number(document.getElementById('inGenW').value),
       genH: Number(document.getElementById('inGenH').value)
     };
@@ -3758,6 +3791,8 @@ async function tickLivingMorph() {
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
       groundColor: Number(document.getElementById('selGround').value),
+      skyColor: Number(document.getElementById('selSky').value),
+      closedBorder: document.getElementById('chkClosed').checked,
       mapW: morphW,
       mapH: morphH,
       currentMap: morphMap
