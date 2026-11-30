@@ -66,6 +66,8 @@ bool? perInOverride = GetArg(args, "--periodic-input") is { } pi ? bool.Parse(pi
 bool? perOutOverride = GetArg(args, "--periodic-output") is { } po ? bool.Parse(po) : null;
 int? groundOverride = GetArg(args, "--ground") is { } gc ? int.Parse(gc) : null;
 int rollouts = int.Parse(GetArg(args, "--rollouts") ?? "10");
+int confirmRolls = int.Parse(GetArg(args, "--confirm") ?? "20");
+int auditRolls = int.Parse(GetArg(args, "--audit") ?? "100");
 
 string projectRoot = FindProjectRoot();
 string outDir = Path.Combine(projectRoot, "output");
@@ -423,7 +425,7 @@ if (mode == "truthcheck")
     int truthRolls = int.Parse(GetArg(args, "--truth") ?? "500");
     Console.WriteLine($"=== WFR TRUTH CHECK | Profile: {profile.Name} ({profile.Mode}) | truth rolls: {truthRolls} ===");
     var totalSw = System.Diagnostics.Stopwatch.StartNew();
-    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true);
+    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true, confirmRollouts: confirmRolls, auditRollouts: auditRolls);
     double runSec = totalSw.Elapsed.TotalSeconds;
     Console.WriteLine($"  search {res.Elapsed.TotalSeconds:F1}s | whole run {runSec:F1}s | {res.TotalEvaluated} candidates | {res.TotalCollapses:N0} collapses | {res.FilledCells} elites");
     var t = TruthCheck.Run(res, truthRolls);
@@ -438,7 +440,7 @@ if (mode == "compile")
     Console.WriteLine($"=== WFR GENERAL COMPILER | Profile: {profile.Name} ({profile.Mode}) ===");
     Console.WriteLine($"  {profile.Description}");
 
-    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask);
+    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, confirmRollouts: confirmRolls, auditRollouts: auditRolls);
     double totalCollapses = res.TotalCollapses;
     double cps = totalCollapses / Math.Max(0.001, res.Elapsed.TotalSeconds);
 
@@ -455,9 +457,13 @@ if (mode == "compile")
     Directory.CreateDirectory(bmpOutDir);
     PngDecoder.SaveIndexedPng(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, Path.Combine(bmpOutDir, "original.png"));
 
+    if (best is null) Console.WriteLine("  No elite: no candidate ever passed.");
     if (best is not null)
     {
-        Console.WriteLine($"  Best elite: fitness={best.Eval.Fitness:F2} | pass={best.Eval.SuccessRate * 100:F1}% | {profile.AxisXKey}={best.Eval.AxisX:F2} | {profile.AxisYKey}={best.Eval.AxisY:F2} | patterns={best.Eval.PatternCount} | diffs={best.Eval.PixelDiffs}px");
+        Console.WriteLine($"  Best elite: fitness={best.Eval.Fitness:F2} | pass={PassText(best.Eval)} | {profile.AxisXKey}={best.Eval.AxisX:F2} | {profile.AxisYKey}={best.Eval.AxisY:F2} | patterns={best.Eval.PatternCount} | diffs={best.Eval.PixelDiffs}px");
+        var curve = WfrCompiler.SizeCurve(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex, profile);
+        if (curve.Length > 0)
+            Console.WriteLine("  Size curve: " + string.Join(" | ", curve.Select(p => $"{p.Width}x{p.Height} {PassStats.Format(p.Pass)}{(p.Clamped ? " (clamped)" : "")}")));
         string solvedPng = Path.Combine(bmpOutDir, "solved_best.png");
         PngDecoder.SaveIndexedPng(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, solvedPng);
         Console.WriteLine($"  Saved exact-palette PNG: {solvedPng}");
@@ -509,9 +515,18 @@ if (mode == "compile")
         }
     }
 
+    Console.WriteLine($"  Original: pass={PassText(res.OriginalEval)}");
+
     string htmlPath = Path.Combine(outDir, $"report_wfr_{res.Original.Name}_{profile.Name}.html");
     WfrHtmlViewer.WriteReport(htmlPath, res);
     Console.WriteLine($"  Interactive HTML archive (with Download 1:1 PNG): {htmlPath}\n");
+}
+
+// "98% (93–99%, n=100)", with "provisional" when the numbers are still the search-time ones.
+static string PassText(WfrEval ev)
+{
+    string txt = PassStats.Format(PassStats.Wilson(ev.Passes, ev.Rolls));
+    return ev.Audited ? txt : txt + " provisional";
 }
 
 static PngRenderer.PixelCanvas RenderIndexedCanvas(byte[] pixels, int w, int h, PngRenderer.Rgba[] palette, int scale, byte[]? diffAgainst, bool[]? highlightMask, bool[]? lockMask)

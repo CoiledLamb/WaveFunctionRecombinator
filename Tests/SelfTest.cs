@@ -45,7 +45,7 @@ public static class SelfTest
     {
         var bmp = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "inputs", "road_web_2color.png"), autoCropBorder: false);
         var profile = WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null);
-        return WfrCompiler.Run(bmp, profile, iterations: 192, rolloutsPerCandidate: 10, quiet: true);
+        return WfrCompiler.Run(bmp, profile, iterations: 192, rolloutsPerCandidate: 10, quiet: true, confirmRollouts: confirm, auditRollouts: audit);
     }
 
     // Captured from the untouched code at 3cd1caa (Task 2, step 1). Any change to these means
@@ -61,6 +61,39 @@ public static class SelfTest
                 if (r.Archive[x, y] is { } el) list.Add(el);
         return list;
     }
+
+    private static double? SearchFitness(WfrCompileResult before, WfrElite el)
+        => before.Archive[el.BinX, el.BinY]?.Eval.Fitness;
+
+    private static bool IsNonIncreasing(IEnumerable<double?> xs)
+    {
+        double prev = double.PositiveInfinity;
+        foreach (var x in xs)
+        {
+            if (x is null || x > prev) return false;
+            prev = x.Value;
+        }
+        return true;
+    }
+
+    private static bool SameSlotsAndPixels(WfrCompileResult a, WfrCompileResult b)
+    {
+        for (int y = 0; y < a.Profile.BinsY; y++)
+            for (int x = 0; x < a.Profile.BinsX; x++)
+            {
+                var ea = a.Archive[x, y]; var eb = b.Archive[x, y];
+                if ((ea is null) != (eb is null)) return false;
+                if (ea is null) continue;
+                if (ea.BinX != eb!.BinX || ea.BinY != eb.BinY || !ea.Pixels.AsSpan().SequenceEqual(eb.Pixels)) return false;
+            }
+        return true;
+    }
+
+    private static WfrEval ZeroPassEval(int rolls)
+        => new WfrEval(false, -1, 0, 0, 0, 0, 0, new(), [], 0, 0, []) { Rolls = rolls, Passes = 0 };
+
+    private static WfrCompileResult WithEmptyArchive(WfrCompileResult r)
+        => r with { Archive = new WfrElite?[r.Profile.BinsX, r.Profile.BinsY], FilledCells = 0 };
 
     private static double BestFitness(WfrCompileResult r)
         => Elites(r).Select(e => e.Eval.Fitness).DefaultIfEmpty(0).Max();
@@ -110,6 +143,76 @@ public static class SelfTest
             Check(t.Rows.Length == res.FilledCells + 1, "one row per elite plus the original");
             Check(t.Rows.All(r => r.TrueRate >= 0 && r.TrueRate <= 1), "rates are rates");
             Check(t.Rows.All(r => r.InRange is null), "nothing is audited yet");
+        }),
+        ("confirm_zero_is_today", () =>
+        {
+            var r = RunNetwork192(confirm: 0);
+            Check(Math.Round(BestFitness(r), 4) == GoldenFitness && r.FilledCells == GoldenFilled, "golden");
+        }),
+        ("confirm_scores_are_fresh", () =>
+        {
+            var r = RunNetwork192(confirm: 20);
+            Check(Elites(r).All(e => e.Eval.Rolls == 20), "every stored score comes from the 20 confirm rolls");
+        }),
+        ("confirm_is_deterministic", () =>
+        {
+            var a = RunNetwork192Fresh(confirm: 20);
+            var b = RunNetwork192Fresh(confirm: 20);
+            Check(BestFitness(a) == BestFitness(b) && a.FilledCells == b.FilledCells, "same seed, same grid");
+        }),
+        ("confirm_collapses_counted", () =>
+        {
+            var r = RunNetwork192(confirm: 20);
+            Check(r.TotalCollapses > 192L * 10 && (r.TotalCollapses - 1920) % 20 == 0, $"confirm rolls are counted ({r.TotalCollapses})");
+        }),
+        ("audit_marks_everything", () =>
+        {
+            var r = RunNetwork192(confirm: 20, audit: 100);
+            Check(r.OriginalEval.Audited && r.OriginalEval.Rolls == 100, "original audited");
+            Check(Elites(r).All(e => e.Eval.Audited && e.Eval.Rolls == 100), "every elite audited");
+        }),
+        ("audit_never_moves_elites", () =>
+        {
+            var before = RunNetwork192(confirm: 20, audit: 0);
+            var after = WfrCompiler.Audit(before, 100);
+            Check(SameSlotsAndPixels(before, after), "same owners, same bitmaps");
+        }),
+        ("audit_order_best_first", () =>
+        {
+            var before = RunNetwork192(confirm: 20, audit: 0);
+            var seen = new List<double?>();
+            WfrCompiler.Audit(before, 20, el => seen.Add(el is null ? null : SearchFitness(before, el)));
+            Check(seen.Count == before.FilledCells + 1, "every elite plus the original");
+            Check(seen[^1] is null, "original last");
+            Check(IsNonIncreasing(seen.Take(seen.Count - 1)), "best fitness first");
+        }),
+        ("audit_keeps_zero_pass_elite", () =>
+        {
+            var before = RunNetwork192(confirm: 20, audit: 0);
+            var after = WfrCompiler.Audit(before, 100, measure: (_, _) => ZeroPassEval(rolls: 100));
+            Check(Elites(after).Count == Elites(before).Count, "nothing dropped");
+            var e0 = Elites(after)[0].Eval;
+            Check(PassStats.Format(PassStats.Wilson(e0.Passes, e0.Rolls)) == "0% (0–4%, n=100)", "reported honestly");
+        }),
+        ("audit_empty_archive", () =>
+        {
+            var after = WfrCompiler.Audit(WithEmptyArchive(RunNetwork192(confirm: 20, audit: 0)), 20);
+            Check(after.OriginalEval.Audited, "original still audited");
+        }),
+        ("size_curve_three_points", () =>
+        {
+            var r = RunNetwork192();
+            var c = WfrCompiler.SizeCurve(r.Original.Pixels, r.Original.Width, r.Original.Height, r.Original.Palette.Length, r.Original.BackgroundColorIndex, r.Profile);
+            Check(c.Length == 3, "three sizes");
+            Check((c[0].Width, c[0].Height) == (48, 32) && (c[1].Width, c[1].Height) == (68, 45) && (c[2].Width, c[2].Height) == (96, 64),
+                "1x, 2x, 4x area: " + string.Join(", ", c.Select(p => $"{p.Width}x{p.Height}")));
+            Check(c.All(p => p.Pass.Rolls == 50), "50 rolls each");
+            Check(c.All(p => !p.Clamped), "nothing near the ceiling at this size");
+        }),
+        ("size_curve_skips_canyon", () =>
+        {
+            var r = RunNetwork192();
+            Check(WfrCompiler.SizeCurve(r.Original.Pixels, r.Original.Width, r.Original.Height, r.Original.Palette.Length, r.Original.BackgroundColorIndex, r.Profile with { Mode = "canyon" }).Length == 0, "no curve for mask profiles");
         }),
     ];
 
