@@ -89,6 +89,10 @@ public sealed record WfrCompileResult(
     public EvalContext Context { get; init; } = null!;
     /// <summary>Every WFC collapse the run attempted (screening, confirm and audit).</summary>
     public long TotalCollapses { get; init; }
+    /// <summary>Children re-drawn because they went over the pattern cap.</summary>
+    public int CapRedrawn { get; init; }
+    /// <summary>Children still over the cap after every re-draw (evaluated as invalid).</summary>
+    public int CapGaveUp { get; init; }
 }
 
 /// <summary>Pass rate at one output size. <see cref="Clamped"/> means the size was shrunk to fit the solver.</summary>
@@ -119,8 +123,14 @@ public sealed record EvalContext(
 /// </summary>
 public static class WfrCompiler
 {
-    /// <summary>Chance that a mutation op aims at a contradiction hotspot instead of a uniform cell (issue #6).</summary>
-    public const double DefaultHeatBias = 0.5;
+    /// <summary>
+    /// Chance that a mutation op aims at a contradiction hotspot instead of a uniform cell (issue #6).
+    /// Off by default: A/B runs (4 seeds each on dungeon, clusters, network, repair and a noisy archipelago)
+    /// showed no gain at 0.5. Kept as --heat-bias for experiments.
+    /// </summary>
+    public const double DefaultHeatBias = 0.0;
+    /// <summary>Times a child over the pattern cap is re-drawn from its parent before it is given up on.</summary>
+    public const int DefaultCapRedraws = 4;
     /// <summary>Master seed of the search (the golden selftest numbers come from this one).</summary>
     public const ulong DefaultSeed = 20261128UL;
 
@@ -138,7 +148,8 @@ public static class WfrCompiler
         int auditRollouts = 100,
         CancellationToken cancellationToken = default,
         double heatBias = DefaultHeatBias,
-        ulong seed = DefaultSeed)
+        ulong seed = DefaultSeed,
+        int capRedraws = DefaultCapRedraws)
     {
         // Cancellation is checked between batches and by every parallel loop, so a stopped run
         // frees the cores within one batch instead of finishing the whole search.
@@ -225,6 +236,10 @@ public static class WfrCompiler
             filled.Add(el);
         }
 
+        int capLimit = MaxPatternsAllowed(origPatterns);
+        var capWs = new DeadPatternWorkspace();
+        int capRedrawn = 0, capGaveUp = 0;
+
         var sw = Stopwatch.StartNew();
         var masterRng = new FastRng(seed);
         int evaluated = 0;
@@ -308,16 +323,30 @@ public static class WfrCompiler
             {
                 seeds[i] = masterRng.NextU64();
                 var mrng = new FastRng(masterRng.NextU64());
+                byte[] parentPx;
+                double[]? parentHeat;
+                int maxOps;
                 if (batchIdx == 0 || filled.Count == 0 || mrng.NextDouble() < 0.12)
                 {
-                    int ops = 1 + mrng.NextInt(batchIdx == 0 ? 8 : 4);
-                    candidates[i] = MutateGeneral(orig, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.WallColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng, origHeat, heatBias);
+                    parentPx = orig; parentHeat = origHeat; maxOps = batchIdx == 0 ? 8 : 4;
                 }
                 else
                 {
                     var parent = filled[mrng.NextInt(filled.Count)];
-                    int ops = 1 + mrng.NextInt(4);
-                    candidates[i] = MutateGeneral(parent.Pixels, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.WallColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng, parent.HeatCdf, heatBias);
+                    parentPx = parent.Pixels; parentHeat = parent.HeatCdf; maxOps = 4;
+                }
+                // A child with more patterns than the cap is thrown away unrolled, which wastes its slot.
+                // Re-draw it from the same parent a few times first (only when the cap is actually hit,
+                // so runs that never reach it draw exactly the same children as before).
+                for (int attempt = 0; ; attempt++)
+                {
+                    int ops = 1 + mrng.NextInt(maxOps);
+                    candidates[i] = MutateGeneral(parentPx, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.WallColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng, parentHeat, heatBias);
+                    if (capRedraws <= 0) break;
+                    int pc = StaticDeadPatterns.Summarize(candidates[i], bw, bh, 0, 0, bw, bh, profile.Symmetry, profile.PeriodicInput, capWs).PatternCount;
+                    if (pc <= capLimit) break;
+                    if (attempt >= capRedraws) { capGaveUp++; break; }
+                    capRedrawn++;
                 }
             }
 
@@ -515,6 +544,8 @@ public static class WfrCompiler
         {
             Context = ctx,
             TotalCollapses = totalCollapses,
+            CapRedrawn = capRedrawn,
+            CapGaveUp = capGaveUp,
         };
 
         if (auditRollouts > 0)
@@ -780,7 +811,7 @@ public static class WfrCompiler
         bool wallRimMode = ctx.WallRim;
         bool isCanyon = profile.Mode == "canyon" && canyons is { Length: > 0 };
         var model = OverlappingModel3x3.Compile(bitmap, bw, bh, colorCount, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
-        int maxAllowed = Math.Min(OverlappingModel3x3.MaxPatterns - 1, Math.Max(480, (int)(origPatterns * 1.45)));
+        int maxAllowed = MaxPatternsAllowed(origPatterns);
         if (model is null || model.PatternCount > maxAllowed)
             return new WfrEval(false, -1, 0, 0, model?.PatternCount ?? 0, 0, 0, new(), [], profile.GenWidth, profile.GenHeight, []);
 
@@ -1195,6 +1226,10 @@ public static class WfrCompiler
         }
         return heat;
     }
+
+    /// <summary>Candidates whose model has more patterns than this are discarded without a roll.</summary>
+    public static int MaxPatternsAllowed(int origPatterns)
+        => Math.Min(OverlappingModel3x3.MaxPatterns - 1, Math.Max(480, (int)(origPatterns * 1.45)));
 
     private static int PickWeighted(double[] cdf, double u)
     {

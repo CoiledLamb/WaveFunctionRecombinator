@@ -89,6 +89,7 @@ int rollouts = int.Parse(GetArg(args, "--rollouts") ?? "10");
 int confirmRolls = int.Parse(GetArg(args, "--confirm") ?? "20");
 int auditRolls = int.Parse(GetArg(args, "--audit") ?? "100");
 double heatBias = double.Parse(GetArg(args, "--heat-bias") ?? WfrCompiler.DefaultHeatBias.ToString(System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
+int capRedraws = int.Parse(GetArg(args, "--cap-redraws") ?? WfrCompiler.DefaultCapRedraws.ToString());
 ulong searchSeed = ulong.Parse(GetArg(args, "--seed") ?? WfrCompiler.DefaultSeed.ToString());
 
 string projectRoot = FindProjectRoot();
@@ -449,14 +450,14 @@ if (mode == "searchbench")
     var (profile, bmp, lockMask, canyons) = PrepareCompile("searchbench");
     int nSeeds = int.Parse(GetArg(args, "--seeds") ?? "3");
     var biases = (GetArg(args, "--heat-biases") ?? "0,0.5").Split(',').Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-    Console.WriteLine($"=== WFR SEARCH BENCH | Profile: {profile.Name} | {iters2} candidates | seeds {nSeeds} ===");
+    Console.WriteLine($"=== WFR SEARCH BENCH | Profile: {profile.Name} | {iters2} candidates | seeds {nSeeds} | cap redraws {capRedraws} ===");
     foreach (double hb in biases)
     {
         var rows = new List<(int Filled, double Best, double MeanFit, double MeanPass, long Coll)>();
         for (int si = 0; si < nSeeds; si++)
         {
             ulong sd = WfrCompiler.DefaultSeed + (ulong)si * 1000003UL;
-            var r = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: hb, seed: sd);
+            var r = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: hb, seed: sd, capRedraws: capRedraws);
             var els = new List<WfrElite>();
             for (int y = 0; y < profile.BinsY; y++)
                 for (int x = 0; x < profile.BinsX; x++)
@@ -465,7 +466,7 @@ if (mode == "searchbench")
             double meanFit = els.Count > 0 ? els.Average(e => e.Eval.Fitness) : 0;
             double meanPass = els.Count > 0 ? els.Average(e => e.Eval.SuccessRate) : 0;
             rows.Add((r.FilledCells, best, meanFit, meanPass, r.TotalCollapses));
-            Console.WriteLine($"  bias={hb:F2} seed#{si} filled={r.FilledCells} best={best:F2} meanFit={meanFit:F2} meanPass={meanPass * 100:F1}% collapses={r.TotalCollapses:N0} search={r.Elapsed.TotalSeconds:F1}s");
+            Console.WriteLine($"  bias={hb:F2} seed#{si} filled={r.FilledCells} best={best:F2} meanFit={meanFit:F2} meanPass={meanPass * 100:F1}% collapses={r.TotalCollapses:N0} capRedrawn={r.CapRedrawn} capGaveUp={r.CapGaveUp} search={r.Elapsed.TotalSeconds:F1}s");
         }
         Console.WriteLine($"BENCH bias={hb:F2} filled={rows.Average(r => r.Filled):F1} best={rows.Average(r => r.Best):F2} meanFit={rows.Average(r => r.MeanFit):F2} meanPass={rows.Average(r => r.MeanPass) * 100:F1}% collapses={rows.Average(r => (double)r.Coll):N0}");
     }
@@ -478,7 +479,7 @@ if (mode == "truthcheck")
     int truthRolls = int.Parse(GetArg(args, "--truth") ?? "500");
     Console.WriteLine($"=== WFR TRUTH CHECK | Profile: {profile.Name} ({profile.Mode}) | truth rolls: {truthRolls} ===");
     var totalSw = System.Diagnostics.Stopwatch.StartNew();
-    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: heatBias, seed: searchSeed);
+    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: heatBias, seed: searchSeed, capRedraws: capRedraws);
     double runSec = totalSw.Elapsed.TotalSeconds;
     Console.WriteLine($"  search {res.Elapsed.TotalSeconds:F1}s | whole run {runSec:F1}s | {res.TotalEvaluated} candidates | {res.TotalCollapses:N0} collapses | {res.FilledCells} elites");
     var t = TruthCheck.Run(res, truthRolls);
@@ -493,7 +494,7 @@ if (mode == "compile")
     Console.WriteLine($"=== WFR GENERAL COMPILER | Profile: {profile.Name} ({profile.Mode}) ===");
     Console.WriteLine($"  {profile.Description}");
 
-    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: heatBias, seed: searchSeed);
+    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: heatBias, seed: searchSeed, capRedraws: capRedraws);
     double totalCollapses = res.TotalCollapses;
     double cps = totalCollapses / Math.Max(0.001, res.Elapsed.TotalSeconds);
 
