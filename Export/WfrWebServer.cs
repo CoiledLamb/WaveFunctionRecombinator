@@ -715,6 +715,7 @@ public static class WfrWebServer
             origPatterns = res.OriginalEval.PatternCount,
             origSuccessPct = Math.Round(res.OriginalEval.SuccessRate * 100.0, 1),
             origMetrics = res.OriginalEval.Metrics,
+            weights = profile.Weights,
             beforeSample,
             binsX = profile.BinsX,
             binsY = profile.BinsY,
@@ -994,12 +995,12 @@ public static class WfrWebServer
     background: rgba(45, 212, 191, 0.22);
     border-color: var(--seafoam);
     color: var(--seafoam);
-    box-shadow: 0 0 12px rgba(45, 212, 191, 0.32);
+
   }
   .brand { display: flex; align-items: center; }
   .brand-row { display: flex; align-items: center; gap: 14px; }
-  .brand-emblem { width: 46px; height: 46px; display: block; border-radius: 10px; image-rendering: auto; filter: drop-shadow(0 0 10px rgba(45, 212, 191, 0.26)); }
-  .brand-logo { height: 46px; width: auto; display: block; image-rendering: auto; filter: drop-shadow(0 0 12px rgba(45, 212, 191, 0.20)); }
+  .brand-emblem { width: 46px; height: 46px; display: block; border-radius: 10px; image-rendering: auto; }
+  .brand-logo { height: 46px; width: auto; display: block; image-rendering: auto; }
   button.primary { display: inline-flex; align-items: center; justify-content: center; gap: 9px; }
   .top-ctrl {
     display: inline-flex;
@@ -1026,7 +1027,7 @@ public static class WfrWebServer
     background: rgba(234, 225, 202, 0.18);
     border-color: var(--ivory);
     color: #fff;
-    box-shadow: 0 0 12px rgba(156, 245, 197, 0.16);
+
   }
   .top-ctrl .slash { opacity: 0; transition: opacity 0.15s; }
   .top-ctrl:not(.is-on) .slash { opacity: 0.9; }
@@ -1041,7 +1042,7 @@ public static class WfrWebServer
     border-radius: 10px;
     padding: 15px 16px;
     margin-bottom: 16px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(156, 245, 197, 0.05);
+
     backdrop-filter: blur(6px);
   }
   .card h2 {
@@ -1049,8 +1050,8 @@ public static class WfrWebServer
     font-family: var(--mono);
     font-size: 0.76rem;
     font-weight: 600;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    letter-spacing: 0.01em;
+
     color: var(--seafoam);
     display: flex;
     justify-content: space-between;
@@ -1106,7 +1107,7 @@ public static class WfrWebServer
     background: rgba(234, 225, 202, 0.18);
     border-color: var(--ivory);
     color: #fff;
-    box-shadow: 0 0 14px rgba(156, 245, 197, 0.18);
+
   }
   button.primary {
     background: rgba(8, 52, 74, 0.72);
@@ -1116,27 +1117,28 @@ public static class WfrWebServer
     padding: 10px 14px;
     font-family: var(--mono);
     font-size: 0.80rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+
+
   }
   button.primary:hover:not(:disabled) {
     background: rgba(12, 76, 102, 0.85);
     color: #fff;
     border-color: var(--seafoam);
-    box-shadow: 0 0 16px rgba(45, 212, 191, 0.18);
+
   }
   button.primary:disabled { opacity: 0.6; cursor: wait; }
   .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 6px; }
   .field label {
     display: block;
     font-family: var(--mono);
-    font-size: 0.66rem;
-    letter-spacing: 0.09em;
+    font-size: 0.72rem;
+
     color: var(--muted);
     margin-bottom: 4px;
-    text-transform: uppercase;
+
   }
   .field input, .field select { width: 100%; font-family: var(--mono); font-size: 0.78rem; }
+  .field.wide { grid-column: 1 / -1; }
   details.adv {
     margin: 12px 0;
     border: 1px solid rgba(24, 134, 150, 0.18);
@@ -1148,8 +1150,8 @@ public static class WfrWebServer
     cursor: pointer;
     font-family: var(--mono);
     font-size: 0.71rem;
-    letter-spacing: 0.10em;
-    text-transform: uppercase;
+
+
     color: var(--muted);
     user-select: none;
   }
@@ -1164,7 +1166,7 @@ public static class WfrWebServer
     border: 1px solid rgba(45, 212, 191, 0.28);
     border-radius: 6px;
     margin: 0 auto;
-    box-shadow: 0 0 18px rgba(0, 0, 0, 0.65);
+
   }
   .hint { font-family: var(--mono); font-size: 0.71rem; color: var(--muted); margin-top: 6px; }
   .res-grid { display: grid; grid-template-columns: 332px 1fr; gap: 18px; align-items: start; }
@@ -1187,18 +1189,34 @@ public static class WfrWebServer
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
     font-size: 0.63rem;
-    font-weight: 700;
+    font-weight: 600;
     cursor: pointer;
     transition: transform 0.08s, box-shadow 0.12s;
   }
+  button.cell { padding: 0; min-width: 0; line-height: 1; }
+  button.cell:hover:not(:disabled) { background: inherit; color: inherit; border-color: var(--ivory); }
+  .cell:focus-visible { outline: 2px solid var(--ivory); outline-offset: 2px; z-index: 4; }
+  .hm-wrap { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 4px 5px; }
+  @media (max-width: 1220px) { .hm-wrap { max-width: 440px; margin: 0 auto; } }
+  .hm-y, .hm-x {
+    display: flex; justify-content: space-between; align-items: center; gap: 6px;
+    font-family: var(--mono); font-size: 0.66rem; color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .hm-y { writing-mode: vertical-rl; transform: rotate(180deg); }
+  .hm-x { grid-column: 2; min-height: 1lh; } /* keeps its row while the labels are blank mid-run */
+  .hm-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); letter-spacing: 0.04em; }
   .cell:hover:not(.empty) { transform: scale(1.06); z-index: 2; }
   .cell.empty { background: rgba(5, 19, 29, 0.65); border-color: rgba(14, 80, 102, 0.14); cursor: default; color: transparent; }
-  .cell.selected { border: 2px solid var(--ivory); box-shadow: 0 0 12px rgba(156, 245, 197, 0.65); z-index: 3; }
+  .cell.selected { border: 2px solid var(--ivory); box-shadow: 0 0 0 2px var(--void); z-index: 3; }
+  .pane-sub { font-family: var(--mono); font-size: 0.7rem; color: var(--muted); margin-top: 7px; font-variant-numeric: tabular-nums; }
+  /* One weight everywhere: Source Code Pro 600. Emphasis is carried by colour, not by a heavier face. */
+  b, strong { font-weight: 600; color: var(--ivory); }
+  .readout { display: grid; grid-template-columns: repeat(3, max-content); gap: 2px 20px; margin-top: 7px; }
+  .readout .rh { opacity: 0.7; }
+  .pane-sub .shown { display: block; margin-top: 2px; opacity: 0.85; }
+  .res-grid.stale { opacity: 0.4; filter: saturate(0.5); }
+  .is-error { color: var(--red) !important; }
   .telemetry {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 14px;
     background: var(--panel-deep);
     border: 1px solid var(--border);
     border-radius: 7px;
@@ -1208,15 +1226,16 @@ public static class WfrWebServer
     font-variant-numeric: tabular-nums;
     font-size: 0.72rem;
   }
-  .telemetry .tk { color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-right: 4px; font-size: 0.65rem; }
-  .telemetry .tv { color: var(--ivory); font-weight: 700; }
+  .telemetry .tk { color: var(--muted); margin-right: 5px; font-size: 0.72rem; }
+  .telemetry .tv { color: var(--ivory); font-weight: 600; }
   .telemetry .sep { color: rgba(24, 134, 150, 0.45); }
   .mini-pair { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 12px; }
   .mini-pair .pane { display: flex; flex-direction: column; align-items: center; min-width: 0; }
   .mini-pair canvas { max-width: 100%; height: auto; }
   .mini-pair .pane-title { width: 100%; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ba-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
-  @media (max-width: 850px) { .ba-grid { grid-template-columns: 1fr; } }
+  @media (min-width: 700px) and (max-width: 1220px) { .mini-pair { grid-template-columns: 1fr 1fr; } }
+  .ba-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-top: 10px; }
+  @media (max-width: 560px) { .ba-grid { grid-template-columns: 1fr; } }
   .pane {
     background: var(--panel-deep);
     border: 1px solid var(--border);
@@ -1230,12 +1249,31 @@ public static class WfrWebServer
     color: var(--muted);
     margin-bottom: 7px;
   }
+  .pane { background: none; border: 0; border-radius: 0; padding: 0; }
+  /* Every title row is the same height whether or not it holds a save button, so paired images sit level. */
+  .pane-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; min-height: 23px; margin-bottom: 5px; }
+  .roll-ph { width: 100%; background: var(--panel-deep); }
+  /* The right half sets the height and the left half fills it exactly: the two
+     sample bitmaps share whatever is left under the heatmap, so neither half ends in dead space.
+     height:0 keeps the left half from stretching the row; min-height:100% then fills it. */
+  @media (min-width: 1221px) {
+    .res-grid.fit .res-left { display: flex; flex-direction: column; height: 0; min-height: 100%; }
+    .res-grid.fit .ba-grid .pane-sub { min-height: calc(4lh + 2px); } /* captions fill in at the end; hold their four lines from the start */
+    .res-grid.fit .res-left #metrics { min-height: 99px; } /* room for the full readout, so it can't push the bitmaps when it fills in */
+    .res-grid.fit .res-left .mini-pair { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+    .res-grid.fit .res-left .mini-pair .pane { flex: 1 1 0; min-height: 0; }
+    .res-grid.fit .res-left .mini-pair canvas { flex: 1 1 0; min-height: 0; width: 100%; max-width: none; object-fit: contain; }
+  }
+  .pane-head .pane-title { margin: 0; min-width: 0; }
+  .save-btn { padding: 3px 5px; line-height: 1; flex-shrink: 0; }
+  .mini-pair { gap: 18px; margin-top: 18px; }
+  details.adv { background: none; border: 0; border-radius: 0; padding: 0; }
   .status {
     font-family: var(--mono);
     font-size: 0.74rem;
     color: var(--seafoam);
     margin-top: 9px;
-    min-height: 20px;
+    min-height: 2lh; /* always room for two lines, so a longer message can't nudge the card */
   }
   .prog-wrap {
     height: 5px;
@@ -1244,9 +1282,9 @@ public static class WfrWebServer
     background: rgba(6, 32, 48, 0.85);
     border: 1px solid rgba(24, 134, 150, 0.25);
     overflow: hidden;
-    display: none;
+    visibility: hidden; /* keeps its slot while idle, so showing it doesn't push the card */
   }
-  .prog-wrap.active { display: block; }
+  .prog-wrap.active { visibility: visible; }
   .prog-fill {
     height: 100%;
     width: 0%;
@@ -1275,12 +1313,12 @@ public static class WfrWebServer
   .snip-grid::-webkit-scrollbar-track { background: #03090d; }
   .snip-grid::-webkit-scrollbar-thumb { background: #144d5e; border-radius: 3px; }
   .snip-item { position: relative; background: #000; border: 1px solid rgba(24, 134, 150, 0.28); border-radius: 6px; padding: 4px; display: flex; flex-direction: column; align-items: center; cursor: pointer; transition: border-color 0.12s, box-shadow 0.12s; }
-  .snip-item:hover { border-color: var(--accent); box-shadow: 0 0 10px rgba(45, 212, 191, 0.18); }
-  .snip-item.picked { border: 2px solid var(--ivory); box-shadow: 0 0 9px rgba(234, 225, 202, 0.40); }
+  .snip-item:hover { border-color: var(--accent); }
+  .snip-item.picked { border: 2px solid var(--ivory); }
   .snip-item canvas { max-width: 58px; max-height: 52px; width: auto; height: auto; }
   .snip-item .lbl { font-family: var(--mono); font-size: 0.58rem; color: var(--muted); margin-top: 3px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 64px; }
   .snip-pick { position: absolute; top: 2px; right: 2px; width: 17px; height: 17px; border-radius: 4px; border: 1px solid rgba(45, 212, 191, 0.35); background: rgba(3, 10, 15, 0.90); color: var(--text); font-size: 0.68rem; line-height: 15px; text-align: center; padding: 0; }
-  .snip-item.picked .snip-pick { background: var(--ivory); color: #030a0f; border-color: var(--ivory); font-weight: 800; }
+  .snip-item.picked .snip-pick { background: var(--ivory); color: #030a0f; border-color: var(--ivory); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -1314,12 +1352,10 @@ public static class WfrWebServer
         <rect x="16" y="16" width="5" height="5" rx="0.8"/>
       </svg>
     </label>
-    <button id="btnDownload" class="top-ctrl" disabled title="Download 1:1 Solved PNG" aria-label="Download 1:1 Solved PNG">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/>
-        <path d="M7 3v6h8V3"/>
-        <rect x="7" y="13" width="10" height="8" rx="0.6"/>
-        <line x1="13" y1="5" x2="13" y2="7"/>
+    <button id="btnNewBg" class="top-ctrl" title="New background" aria-label="Generate a new background">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1"/>
+        <path d="M20.5 3.5v5h-5"/>
       </svg>
     </button>
   </div>
@@ -1328,10 +1364,10 @@ public static class WfrWebServer
 <div class="shell">
   <div>
     <div class="card">
-      <h2>01 · Sample</h2>
+      <h2>1. Sample</h2>
       <div class="dropzone" id="dropzone">
-        Drop 2–16 color <b>.png</b> · or click
-        <input type="file" id="fileInput" accept="image/png" style="display:none">
+        Drop a 2–16 color PNG here, or click to browse
+        <input type="file" id="fileInput" accept="image/png" aria-label="Sample PNG file" style="display:none">
       </div>
       <div class="examples" id="examples"></div>
 
@@ -1341,7 +1377,7 @@ public static class WfrWebServer
           <button id="btnPackSnips" disabled style="padding:4px 8px;font-size:0.72rem;border-color:var(--ivory);color:var(--ivory)">Combine Selected (0)</button>
           <button id="btnStarterMix" style="padding:4px 8px;font-size:0.72rem">Starter Mix (4)</button>
           <button id="btnClearSnips" style="padding:4px 8px;font-size:0.72rem">Clear</button>
-          <span style="font-family:var(--mono);font-size:0.64rem">Click=load · <b>+</b>=multi-pack</span>
+          <span style="font-family:var(--mono);font-size:0.64rem">Click to load, <b>+</b> to multi-pack</span>
         </div>
         <div class="snip-grid" id="snipGrid"></div>
       </div>
@@ -1352,17 +1388,17 @@ public static class WfrWebServer
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:8px">
         <span class="hint" id="lockInfo">Click/drag pixels to lock (cyan)</span>
         <div style="display:flex;gap:5px;flex-shrink:0">
-          <button id="btnSaveInput" style="padding:3px 8px;font-size:0.72rem" title="Download 1:1 input sample PNG">Save PNG</button>
+          <button id="btnSaveInput" class="save-btn" title="Save the input sample as a 1:1 PNG" aria-label="Save input sample PNG"></button>
           <button id="btnClearLock" style="padding:3px 9px;font-size:0.72rem">Clear Locks</button>
         </div>
       </div>
     </div>
 
     <div class="card">
-      <h2>02 · Settings</h2>
+      <h2>2. Settings</h2>
       <div class="form-grid">
-        <div class="field">
-          <label>Profile</label>
+        <div class="field wide">
+          <label for="selProfile">Profile</label>
           <select id="selProfile">
             <option value="repair">repair (universal fixer)</option>
             <option value="clusters">clusters (islands / ruins)</option>
@@ -1371,8 +1407,8 @@ public static class WfrWebServer
             <option value="warren">warren (Qud canyons)</option>
           </select>
         </div>
-        <div class="field">
-          <label>Symmetry</label>
+        <div class="field wide">
+          <label for="selSym">Symmetry</label>
           <select id="selSym">
             <option value="8" selected>8 (rotations + flips)</option>
             <option value="4">4 (90° rotations)</option>
@@ -1381,40 +1417,40 @@ public static class WfrWebServer
           </select>
         </div>
         <div class="field">
-          <label>Iterations</label>
+          <label for="inIters">Iterations</label>
           <input type="number" id="inIters" value="__DEFAULT_ITERS__" min="64" max="4000" step="64">
         </div>
         <div class="field">
-          <label>Max Pixel Diffs (0=any)</label>
+          <label for="inMaxDiffs">Max Pixel Diffs (0=any)</label>
           <input type="number" id="inMaxDiffs" value="0" min="0" max="200">
         </div>
       </div>
 
       <details class="adv">
-        <summary>Advanced WFC Dials</summary>
+        <summary>Advanced settings</summary>
         <div class="form-grid">
           <div class="field">
-            <label>Ground Row Pin</label>
+            <label for="selGround">Ground Row Pin</label>
             <select id="selGround"><option value="-1">None</option></select>
           </div>
           <div class="field">
-            <label>Rollouts / Candidate</label>
+            <label for="inRollouts">Rollouts / Candidate</label>
             <input type="number" id="inRollouts" value="8" min="4" max="20">
           </div>
           <div class="field">
-            <label>Min Cluster / Room</label>
+            <label for="inMinSize">Min Cluster / Room</label>
             <input type="number" id="inMinSize" value="9" min="2" max="200">
           </div>
           <div class="field">
-            <label>Max Cluster / Room</label>
+            <label for="inMaxSize">Max Cluster / Room</label>
             <input type="number" id="inMaxSize" value="45" min="4" max="400">
           </div>
           <div class="field">
-            <label>Gen Width</label>
+            <label for="inGenW">Gen Width</label>
             <input type="number" id="inGenW" value="44" min="16" max="96">
           </div>
           <div class="field">
-            <label>Gen Height</label>
+            <label for="inGenH">Gen Height</label>
             <input type="number" id="inGenH" value="30" min="12" max="64">
           </div>
         </div>
@@ -1426,56 +1462,59 @@ public static class WfrWebServer
       </details>
 
       <div class="field" id="hostpoolRow" style="display:none;margin-bottom:10px">
-        <label>Qud Hostpool Folder (optional)</label>
+        <label for="inHostpool">Qud Hostpool Folder (optional)</label>
         <input type="text" id="inHostpool">
       </div>
 
-      <button class="primary" id="btnRun">Compile with AC-4 MAP-Elites</button>
+      <button class="primary" id="btnRun">Compile</button>
       <div class="prog-wrap" id="progWrap"><div class="prog-fill" id="progFill"></div></div>
-      <div class="status" id="status"></div>
+      <div class="status" id="status" role="status" aria-live="polite"></div>
     </div>
   </div>
 
   <div class="card">
-    <h2 id="resTitle">03 · Results</h2>
+    <h2 id="resTitle">3. Results</h2>
     <div id="emptyPrompt" class="empty-state">
       Pick a sample, paint optional locks, and hit <b>Compile</b>.
     </div>
-    <div class="res-grid" id="resGrid" style="display:none">
-      <div>
-        <div class="heatmap" id="heatmap"></div>
-        <div class="hint" id="axisHint" style="text-align:center"></div>
-        <div class="hint" style="text-align:center;opacity:0.72;margin-top:2px">Click any glowing tile to inspect its variant</div>
+    <div class="res-grid fit" id="resGrid" style="display:none">
+      <div class="res-left">
+        <div class="hm-wrap">
+          <div class="hm-y" aria-hidden="true"><span id="axisYMin"></span><span class="hm-lbl" id="axisYLbl"></span><span id="axisYMax"></span></div>
+          <div class="heatmap" id="heatmap" role="group" aria-label="MAP-Elites archive. Arrow keys move between elites."></div>
+          <div class="hm-x" aria-hidden="true"><span id="axisXMin"></span><span class="hm-lbl" id="axisXLbl"></span><span id="axisXMax"></span></div>
+        </div>
+        <div class="pane-sub" id="metrics" aria-live="polite"></div>
         <div class="mini-pair">
-          <div class="pane"><div class="pane-title">Original</div><canvas id="cOrigSmall"></canvas></div>
-          <div class="pane"><div class="pane-title" id="selSmallTitle">Solved</div><canvas id="cSelSmall"></canvas></div>
+          <div class="pane"><div class="pane-head"><div class="pane-title">Original</div></div><canvas id="cOrigSmall"></canvas></div>
+          <div class="pane"><div class="pane-head"><div class="pane-title" id="selSmallTitle">Solved</div><button id="btnDownload" class="save-btn" disabled title="Save the solved sample as a 1:1 PNG" aria-label="Save solved sample PNG"></button></div><canvas id="cSelSmall"></canvas></div>
         </div>
       </div>
 
       <div>
-        <div class="telemetry" id="metrics"></div>
         <div class="ba-grid">
           <div class="pane">
-            <div class="pane-title" id="beforeTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Before (Original)</div>
+            <div class="pane-head"><div class="pane-title" id="beforeTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Before (Original)</div></div>
             <canvas id="cBefore" style="width:100%;height:auto"></canvas>
+            <div class="pane-sub" id="beforeSub"></div>
           </div>
           <div class="pane">
-            <div class="pane-title" id="afterTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">After (Solved)</div>
+            <div class="pane-head"><div class="pane-title" id="afterTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">After (Solved)</div><button id="btnDownloadAfter" class="save-btn" disabled title="Save this generated map as a 1:1 PNG" aria-label="Save generated map PNG"></button></div>
             <canvas id="cAfter" style="width:100%;height:auto"></canvas>
+            <div class="pane-sub" id="afterSub"></div>
           </div>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px;flex-wrap:wrap">
-          <button id="btnDownloadAfter" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Download 1:1 exact-palette PNG of the generated After map">Save Map PNG</button>
-          <button id="btnWatchCollapse" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Watch real AC-4 superposition crystallize step-by-step">▶ Watch Collapse</button>
+          <button id="btnWatchCollapse" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Play the collapse back step by step">▶ Watch Collapse</button>
           <button id="btnLivingMorph" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Continuously un-collapse & re-solve random patches live">∞ Living Morph</button>
         </div>
 
         <div class="pane" style="margin-top:12px">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-            <div class="pane-title" id="rerollTitle" style="margin:0">Live 4× Consistency Check — click to roll 4 fresh seeds</div>
+            <div class="pane-title" id="rerollTitle" style="margin:0;flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Consistency check</div>
             <div style="display:flex;gap:6px">
-              <button id="btnRerollSolved" disabled style="padding:4px 10px;font-size:0.74rem;border-color:var(--accent);color:var(--seafoam)">Roll 4× (Solved)</button>
-              <button id="btnRerollOrig" disabled style="padding:4px 10px;font-size:0.74rem">Roll 4× (Original)</button>
+              <button id="btnRerollSolved" disabled style="padding:4px 10px;font-size:0.74rem" title="Roll 4 fresh seeds from the solved bitmap">↻ Roll solved</button>
+              <button id="btnRerollOrig" disabled style="padding:4px 10px;font-size:0.74rem" title="Roll 4 fresh seeds from your original bitmap">↻ Roll original</button>
             </div>
           </div>
           <div id="rerollGrid" class="ba-grid" style="margin-top:0"></div>
@@ -1505,6 +1544,23 @@ function displayPalette(pal) {
   return pal;
 }
 
+function setStatus(msg, isError) {
+  const el = document.getElementById('status');
+  el.textContent = msg;
+  el.classList.toggle('is-error', !!isError);
+}
+function friendlyError(err) {
+  if (err instanceof TypeError) return "Error: can't reach the WFR server. Is it still running?";
+  return 'Error: ' + err.message;
+}
+// Pick whichever ink (dark or light) has the higher WCAG contrast on a heatmap cell.
+function cellInk(r, g, b) {
+  const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const L = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  // Near-black and white are the only pair that clears 4.5:1 on every mid-teal stop.
+  const dark = (L + 0.05) / 0.0505, light = 1.05 / (L + 0.05);
+  return dark >= light ? '#010507' : '#ffffff';
+}
 function rgb(pal, idx) {
   const dp = displayPalette(pal);
   const c = (dp && dp[idx]) || [255, 0, 255];
@@ -1522,6 +1578,29 @@ function loadBitmapIntoEditor(b) {
   if (b.recommendedPerIn !== undefined) document.getElementById('chkPerIn').checked = !!b.recommendedPerIn;
   toggleHostpool();
   drawLockEditor();
+  closeSnipDrawer();
+}
+
+// Loading a sample is the end of browsing: fold the drawer so the editor, Compile and status are back in view.
+function closeSnipDrawer() {
+  const dr = document.getElementById('snipDrawer'), toggle = document.getElementById('btnToggleSnips');
+  if (!dr || !toggle || dr.style.display === 'none') return;
+  dr.style.display = 'none';
+  toggle.textContent = toggle.textContent.replace('▴', '▾');
+}
+
+// A new run must not sit next to the last run's numbers: blank everything the live stream doesn't repaint.
+function clearResultsForRun() {
+  lastReroll = null;
+  for (const id of ['metrics', 'beforeSub', 'afterSub', 'axisXLbl', 'axisYLbl', 'axisXMin', 'axisXMax', 'axisYMin', 'axisYMax'])
+    document.getElementById(id).textContent = '';
+  const rt = document.getElementById('rerollTitle');
+  rt.classList.remove('is-error');
+  rt.textContent = 'Consistency check';
+  for (const id of ['btnRerollSolved', 'btnRerollOrig', 'btnDownloadAfter', 'btnDownload', 'btnWatchCollapse', 'btnLivingMorph'])
+    document.getElementById(id).disabled = true;
+  document.getElementById('resGrid').classList.add('stale');
+  rollPlaceholders();
 }
 
 function drawLockEditor() {
@@ -1548,7 +1627,7 @@ function drawLockEditor() {
     }
   }
   const locked = lockMask.filter(Boolean).length;
-  document.getElementById('lockInfo').textContent = `${currentBmp.name} (${currentBmp.width}×${currentBmp.height}) · ${locked} locked px`;
+  document.getElementById('lockInfo').textContent = `${currentBmp.name} (${currentBmp.width}×${currentBmp.height}), ${locked} locked px`;
 }
 
 function canvasPixelFromEvent(e) {
@@ -1594,12 +1673,12 @@ dz.ondrop = e => { e.preventDefault(); dz.classList.remove('drag'); if (e.dataTr
 fi.onchange = () => { if (fi.files[0]) uploadPng(fi.files[0]); };
 
 async function uploadPng(file) {
-  document.getElementById('status').textContent = `Decoding ${file.name}...`;
+  setStatus(`Decoding ${file.name}...`);
   const resp = await fetch(`/api/decode-png?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
   const data = await resp.json();
-  if (data.error) { document.getElementById('status').textContent = 'Error: ' + data.error; return; }
+  if (data.error) { setStatus('Error: ' + data.error, true); return; }
   loadBitmapIntoEditor(data);
-  document.getElementById('status').textContent = `Loaded ${data.name} (${data.width}×${data.height}, ${data.palette.length} colors)`;
+  setStatus(`Loaded ${data.name} (${data.width}×${data.height}, ${data.palette.length} colors)`);
 }
 
 let allSnippets = [];
@@ -1670,7 +1749,7 @@ function renderSnipDrawer() {
         renderSnipDrawer();
       } else {
         loadBitmapIntoEditor(s);
-        document.getElementById('status').textContent = `Loaded snippet ${s.name} (${s.width}×${s.height}) with dungeon profile.`;
+        setStatus(`Loaded snippet ${s.name} (${s.width}×${s.height}) with dungeon profile.`);
       }
     };
     gridEl.appendChild(item);
@@ -1728,7 +1807,7 @@ function packSnippets(snips, packName) {
     bgColor: 0
   };
   loadBitmapIntoEditor(composite);
-  document.getElementById('status').textContent = `Packed ${snips.length} snippets into ${outW}×${outH} composite (${composite.name}). Ready to compile!`;
+  setStatus(`Packed ${snips.length} snippets into ${outW}×${outH} composite (${composite.name}). Ready to compile.`);
 }
 
 document.getElementById('btnPackSnips').onclick = () => {
@@ -1796,11 +1875,12 @@ function renderLiveProgress(p) {
   document.getElementById('progFill').style.width = pct + '%';
 
   const phaseTxt = p.phase === 'baseline'
-    ? 'Baseline evaluated · evolving...'
+    ? 'Baseline evaluated, evolving…'
     : p.phase === 'previews'
-      ? `Rendering previews · ${p.filled} elites (${p.cps} collapses/s)`
-      : `Evolving ${p.evaluated}/${p.total} · ${p.cps} collapses/s · ${p.filled} elites · best ${p.bestFit}`;
-  document.getElementById('status').textContent = phaseTxt;
+      ? `Rendering previews for ${p.filled} elites…`
+      : `Evolving ${p.evaluated}/${p.total}, ${p.filled} elites, best ${p.bestFit} (${p.cps} collapses/s)`;
+  setStatus(phaseTxt);
+  document.getElementById('resGrid').classList.remove('stale');
 
   // Live pelagic MAP-Elites heatmap update
   const map = new Map();
@@ -1824,7 +1904,7 @@ function renderLiveProgress(p) {
         const isBest = bx === p.bestBx && by === p.bestBy;
         d.className = 'cell' + (isBest ? ' selected' : '');
         d.style.background = `rgb(${r},${g},${b})`;
-        d.style.color = t > 0.48 ? '#021216' : '#c8ecec';
+        d.style.color = cellInk(r, g, b);
         d.textContent = Math.round(c.fitness);
       }
       hm.appendChild(d);
@@ -1842,10 +1922,12 @@ function renderLiveProgress(p) {
   }
   if (p.liveBefore) {
     document.getElementById('beforeTitle').textContent = 'Before (Original Sample)';
+    document.getElementById('beforeSub').textContent = '';
+    document.getElementById('afterSub').textContent = '';
     drawMapCanvas(document.getElementById('cBefore'), p.liveBefore, currentBmp.palette, false);
   }
   if (p.liveSample) {
-    document.getElementById('afterTitle').textContent = `After (Live Best · fit ${p.bestFit} · ${p.bestDiffs} px)`;
+    document.getElementById('afterTitle').textContent = `After (live best, fit ${p.bestFit}, ${p.bestDiffs} px edited)`;
     drawMapCanvas(document.getElementById('cAfter'), p.liveSample, currentBmp.palette, document.getElementById('chkNovel').checked);
   }
 }
@@ -1860,7 +1942,8 @@ document.getElementById('btnRun').onclick = async () => {
   progWrap.classList.add('active');
   progFill.style.width = '3%';
   wfcBg.setCompiling(true);
-  document.getElementById('status').textContent = 'Starting AC-4 MAP-Elites across all CPU threads...';
+  clearResultsForRun();
+  setStatus('Starting…');
   try {
     const payload = {
       name: currentBmp.name,
@@ -1913,12 +1996,12 @@ document.getElementById('btnRun').onclick = async () => {
     progFill.style.width = '100%';
     lastResult = finalData;
     selCell = finalData.cells.reduce((a, b) => (!a || b.fitness > a.fitness ? b : a), null);
-    document.getElementById('status').textContent = `Done in ${finalData.elapsedSec}s! Filled ${finalData.filled}/${finalData.binsX*finalData.binsY} cells (${finalData.totalEvaluated} bitmaps).`;
+    setStatus(`Done in ${finalData.elapsedSec}s. ${finalData.filled} of ${finalData.binsX*finalData.binsY} cells filled, ${finalData.totalEvaluated} bitmaps tried.`);
     document.getElementById('btnDownload').disabled = !selCell;
     renderResult();
     if (selCell) runReroll(true);
   } catch (err) {
-    document.getElementById('status').textContent = 'Error: ' + err.message;
+    setStatus(friendlyError(err), true); document.getElementById('resGrid').classList.add('stale');
   } finally {
     wfcBg.setCompiling(false);
     btn.disabled = false;
@@ -1950,7 +2033,11 @@ function renderResult() {
   if (!D) return;
   document.getElementById('emptyPrompt').style.display = 'none';
   document.getElementById('resGrid').style.display = 'grid';
-  document.getElementById('axisHint').textContent = `X: ${D.axisXLabel} · Y: ${D.axisYLabel}`;
+  document.getElementById('axisXLbl').textContent = D.axisXLabel;
+  document.getElementById('axisYLbl').textContent = D.axisYLabel;
+  document.getElementById('axisXMin').textContent = D.minX; document.getElementById('axisXMax').textContent = D.maxX;
+  document.getElementById('axisYMin').textContent = D.minY; document.getElementById('axisYMax').textContent = D.maxY;
+  document.getElementById('resGrid').classList.remove('stale');
   const map = new Map();
   let minF = Infinity, maxF = -Infinity;
   for (const c of D.cells) {
@@ -1960,31 +2047,57 @@ function renderResult() {
   }
   const hm = document.getElementById('heatmap');
   hm.style.gridTemplateColumns = `repeat(${D.binsX}, 1fr)`;
+  const hadFocus = hm.contains(document.activeElement);
   hm.innerHTML = '';
   for (let by = D.binsY - 1; by >= 0; by--) {
     for (let bx = 0; bx < D.binsX; bx++) {
       const c = map.get(`${bx},${by}`);
-      const d = document.createElement('div');
+      const d = document.createElement(c ? 'button' : 'div');
       if (!c) d.className = 'cell empty';
       else {
         const t = maxF > minF ? (c.fitness - minF) / (maxF - minF) : 1;
         const [r, g, b] = pelagicColor(t);
-        d.className = 'cell' + (c === selCell ? ' selected' : '');
+        const isSel = c === selCell;
+        d.type = 'button';
+        d.className = 'cell' + (isSel ? ' selected' : '');
         d.style.background = `rgb(${r},${g},${b})`;
-        d.style.color = t > 0.48 ? '#021216' : '#c8ecec';
+        d.style.color = cellInk(r, g, b);
         d.textContent = Math.round(c.fitness);
+        d.tabIndex = isSel ? 0 : -1;
+        d.dataset.bx = bx; d.dataset.by = by;
+        d.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+        d.setAttribute('aria-label', `Elite, fitness ${c.fitness}, ${c.diffs} px edited. ${D.axisXLabel} ${c.axisX}, ${D.axisYLabel} ${c.axisY}`);
         d.onclick = () => { stopAnimations(); selCell = c; renderResult(); runReroll(true); };
       }
       hm.appendChild(d);
     }
   }
+  // Roving focus: one tab stop for the grid, arrow keys walk to the nearest elite in that direction.
+  hm.onkeydown = (e) => {
+    const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+    const cur = document.activeElement;
+    if (!dir || !cur || !cur.dataset || cur.dataset.bx === undefined) return;
+    e.preventDefault();
+    const cx = +cur.dataset.bx, cy = +cur.dataset.by;
+    let best = null, bestCost = Infinity;
+    for (const b of hm.querySelectorAll('button.cell')) {
+      const dx = +b.dataset.bx - cx, dy = +b.dataset.by - cy;
+      const along = dx * dir[0] + dy * dir[1], across = Math.abs(dx * dir[1]) + Math.abs(dy * dir[0]);
+      if (along <= 0) continue;
+      const cost = along + across * 2.5;
+      if (cost < bestCost) { bestCost = cost; best = b; }
+    }
+    if (best) best.focus();
+  };
+  if (hadFocus) { const s = hm.querySelector('.cell.selected'); if (s) s.focus(); }
   renderSelectedCell();
 }
 
 function drawMiniBmp(canvas, arr, orig, locks, pal, bw, bh) {
-  const px = Math.max(8, Math.min(14, Math.floor(135 / Math.max(bw, bh))));
+  const px = Math.max(4, Math.min(24, Math.floor(300 / Math.max(bw, bh))));
   canvas.width = bw * px; canvas.height = bh * px;
   const ctx = canvas.getContext('2d');
+  const edits = [];
   for (let y = 0; y < bh; y++) {
     for (let x = 0; x < bw; x++) {
       const i = y * bw + x;
@@ -1993,12 +2106,28 @@ function drawMiniBmp(canvas, arr, orig, locks, pal, bw, bh) {
       if (locks && locks[i]) {
         ctx.strokeStyle = '#4ecdc4'; ctx.strokeRect(x * px + 1, y * px + 1, px - 2, px - 2);
       }
-      if (orig && arr[i] !== orig[i]) {
-        ctx.strokeStyle = '#ff4824'; ctx.lineWidth = 2;
-        ctx.strokeRect(x * px + 1, y * px + 1, px - 2, px - 2); ctx.lineWidth = 1;
-      }
+      if (orig && arr[i] !== orig[i]) edits.push([x, y]);
     }
   }
+  // Edited pixels get a ring drawn last, outside the pixel, so neighbours can't paint over it.
+  // Adjacent edits share one outline: a side is only drawn where the neighbour isn't edited too.
+  const isEdit = new Set(edits.map(([x, y]) => x + ',' + y));
+  const has = (x, y) => isEdit.has(x + ',' + y);
+  const outline = (t, color) => {
+    ctx.fillStyle = color;
+    for (const [x, y] of edits) {
+      const L = has(x - 1, y), R = has(x + 1, y), U = has(x, y - 1), D = has(x, y + 1);
+      const x0 = x * px, y0 = y * px;
+      const hx = x0 - (L ? 0 : t), hw = px + (L ? 0 : t) + (R ? 0 : t);
+      const vy = y0 - (U ? 0 : t), vh = px + (U ? 0 : t) + (D ? 0 : t);
+      if (!U) ctx.fillRect(hx, y0 - t, hw, t);
+      if (!D) ctx.fillRect(hx, y0 + px, hw, t);
+      if (!L) ctx.fillRect(x0 - t, vy, t, vh);
+      if (!R) ctx.fillRect(x0 + px, vy, t, vh);
+    }
+  };
+  outline(4, '#020608');
+  outline(3, '#ff4824');
 }
 
 function drawMapCanvas(canvas, sample, pal, showNovel) {
@@ -2026,9 +2155,23 @@ function drawMapCanvas(canvas, sample, pal, showNovel) {
         const i = y * sample.w + x;
         ctx.fillStyle = rgb(pal, sample.pixels[i]);
         ctx.fillRect(x * px, y * px, px, px);
-        if (showNovel && sample.novel && sample.novel[i]) {
-          ctx.strokeStyle = '#ff4824';
-          ctx.strokeRect(x * px + 0.5, y * px + 0.5, px - 1, px - 1);
+      }
+    }
+    if (showNovel && sample.novel) {
+      // New-pattern cells are outlined as regions: a side is drawn only where the neighbour isn't
+      // new too, so a cluster gets one border and the map stays visible inside it. The line is 2px
+      // because these canvases are shown smaller than drawn, with pixelated scaling, and a 1px line
+      // vanishes wherever the sampler skips its row or column.
+      const nv = sample.novel, w = sample.w, h = sample.h, t = 2;
+      ctx.fillStyle = '#ff4824';
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (!nv[y * w + x]) continue;
+          const x0 = x * px, y0 = y * px;
+          if (y === 0 || !nv[(y - 1) * w + x]) ctx.fillRect(x0, y0, px, t);
+          if (y === h - 1 || !nv[(y + 1) * w + x]) ctx.fillRect(x0, y0 + px - t, px, t);
+          if (x === 0 || !nv[y * w + x - 1]) ctx.fillRect(x0, y0, t, px);
+          if (x === w - 1 || !nv[y * w + x + 1]) ctx.fillRect(x0 + px - t, y0, t, px);
         }
       }
     }
@@ -2042,18 +2185,55 @@ function renderSelectedCell() {
   drawMiniBmp(document.getElementById('cSelSmall'), selCell.bitmap, D.original, D.lockMask, D.palette, D.bw, D.bh);
   document.getElementById('selSmallTitle').textContent = `Solved (${selCell.diffs} px edited, ${selCell.patterns} patterns)`;
 
-  const keys = [
-    ['success_pct', 'Pass', '%'], ['connectivity_pct', 'Conn', '%'], ['playable_cov_pct', 'Playable', '%'],
-    ['clusters_in_range', 'In-Range', ''], ['motif_fidelity', 'Motif', ''], ['pattern_count', 'Patterns', ''], ['pixel_diffs', 'Diffs', 'px']
-  ];
-  document.getElementById('metrics').innerHTML = keys
-    .filter(([k]) => selCell.metrics[k] !== undefined)
-    .map(([k, l, u]) => `<span><span class="tk">${l}</span><span class="tv">${selCell.metrics[k]}${u}</span></span>`)
-    .join('<span class="sep">·</span>');
+  // The profile's signed weights decide which numbers lead and which direction counts as worse.
+  // Weight keys are the scorer's internal names; this maps them to the metric shown and its label.
+  const WEIGHT_DISPLAY = {
+    success_rate: ['success_pct', 'Pass', '%'], connectivity_norm: ['connectivity_pct', 'Conn', '%'],
+    edge_traversal_norm: ['edge_traversal_pct', 'Edge reach', '%'], dead_end_norm: ['dead_end_pct', 'Dead ends', '%'],
+    wall_leak_norm: ['wall_leak_pct', 'Wall leaks', '%'], cluster_precision: ['cluster_precision', 'Precision', ''],
+    motif_fidelity: ['motif_fidelity', 'Motif', ''], color_balance: ['color_balance', 'Color balance', ''],
+    loop_ratio: ['loop_ratio', 'Loops', ''], hall_sweet_spot: ['hall_sweet_spot', 'Hallway fit', ''],
+    oversized: ['oversized', 'Oversized', '']
+  };
+  const OM = D.origMetrics || {}, SM = selCell.metrics, W = D.weights || {};
+  const signOf = {};   // shown metric key -> +1 (higher is better) or -1 (lower is better)
+  const goals = [];    // positively weighted metrics other than pass rate, heaviest first
+  for (const [wk, w] of Object.entries(W)) {
+    if (wk === 'bloat_penalty' || wk === 'edit_penalty' || !w) continue;
+    const [mk, label, unit] = WEIGHT_DISPLAY[wk] || [wk, wk.replace(/_/g, ' '), ''];
+    if (SM[mk] === undefined) continue;
+    signOf[mk] = Math.sign(w);
+    if (w > 0 && wk !== 'success_rate') goals.push([mk, label, unit, w]);
+  }
+  goals.sort((a, b) => b[3] - a[3]);
+  // The readout is a caption under the heatmap, in the same voice as the captions under the maps:
+  // the tile you picked, then what the profile scores, as original → solved where it moved.
+  // Monospace type is made for columns, so the comparison is a small aligned table: one row per
+  // scored metric that actually moved, heaviest first, capped at four.
+  const changed = ([k]) => OM[k] !== undefined && SM[k] !== undefined && Math.abs(SM[k] - OM[k]) > 1e-9;
+  const rows = [['success_pct', 'Pass', '%'], ...goals.map(g => g.slice(0, 3))].filter(changed).slice(0, 4).map(([k, l, u]) => {
+    const worse = signOf[k] && (SM[k] - OM[k]) * signOf[k] < 0;
+    return `<span>${l.toLowerCase()}</span><span>${OM[k]}${u}</span><b${worse ? ' class="is-error"' : ''}>${SM[k]}${u}${worse ? ' (worse)' : ''}</b>`;
+  });
+  document.getElementById('metrics').innerHTML =
+    `Selected tile: fitness <b title="${selCell.fitness}">${Math.round(selCell.fitness)}</b>, <b>${selCell.diffs}</b> px edited` +
+    (rows.length
+      ? `<div class="readout"><span></span><span class="rh">was</span><span class="rh">now</span>${rows.join('')}</div>`
+      : `<span class="shown">scores match the original</span>`);
 
-  document.getElementById('beforeTitle').textContent = `Before · ${D.origSuccessPct}% pass`;
-  const rawAfterLbl = (selCell.samples[0]?.label || '').replace(/^Median (Dungeon|Collapse) \| /i, '').replace(/ \| /g, ' · ');
-  document.getElementById('afterTitle').textContent = rawAfterLbl ? `After · ${rawAfterLbl}` : 'After (Solved)';
+  // Both captions carry the same averaged numbers; the single map on screen is labelled as one roll.
+  const capFor = (m, pass) => {
+    const bits = [`pass <b>${pass}%</b>`];
+    if (m.connectivity_pct !== undefined) bits.push(`conn <b>${m.connectivity_pct}%</b>`);
+    if (m.playable_cov_pct !== undefined) bits.push(`playable <b>${m.playable_cov_pct}%</b>`);
+    return 'Average: ' + bits.join(', ');
+  };
+  const rawAfterLbl = (selCell.samples[0]?.label || '').replace(/^Median (Dungeon|Collapse) \| /i, '').replace(/ \| /g, ', ');
+  document.getElementById('beforeTitle').textContent = 'Before (original)';
+  document.getElementById('afterTitle').textContent = `After (solved, ${selCell.diffs} px edited)`;
+  document.getElementById('beforeSub').innerHTML = capFor(OM, D.origSuccessPct) + '<span class="shown">map shown: one sample roll</span>';
+  document.getElementById('afterSub').innerHTML = capFor(selCell.metrics, selCell.metrics.success_pct ?? '?') +
+    `<span class="shown">map shown: median roll${rawAfterLbl ? ', ' + rawAfterLbl : ''}</span>`;
   drawMapCanvas(document.getElementById('cBefore'), D.beforeSample, D.palette, false);
   if (!morphActive) {
     drawMapCanvas(document.getElementById('cAfter'), selCell.samples[0], D.palette, document.getElementById('chkNovel').checked);
@@ -2068,6 +2248,8 @@ function renderSelectedCell() {
 }
 
 const MINI_FLOPPY_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v6h8V3"/><rect x="7" y="13" width="10" height="8" rx="0.6"/></svg>';
+// Every saveable image carries the same floppy in its title row, matching the roll tiles.
+for (const id of ['btnSaveInput', 'btnDownload', 'btnDownloadAfter']) document.getElementById(id).innerHTML = MINI_FLOPPY_SVG;
 
 function downloadIndexedPng(pixels, palette, w, h, filename) {
   const c = document.createElement('canvas');
@@ -2104,22 +2286,24 @@ function downloadSampleOutput(sample, palette, baseName) {
 }
 
 let lastReroll = null;
+// Empty roll tiles hold the rolls' exact footprint, so the panel is its final size from the first
+// frame of a run and nothing has to resize when the real rolls land.
+function rollPlaceholders() {
+  const w = Number(document.getElementById('inGenW').value) || 44, h = Number(document.getElementById('inGenH').value) || 30;
+  document.getElementById('rerollGrid').innerHTML = [1, 2, 3, 4].map(n =>
+    `<div><div class="pane-head"><div class="pane-title" style="font-size:0.72rem">Roll #${n}</div></div>` +
+    `<div class="roll-ph" style="aspect-ratio:${w}/${h}"></div></div>`).join('');
+}
+
 function renderRerollGrid() {
   const grid = document.getElementById('rerollGrid');
-  if (!lastResult || !lastReroll) { grid.innerHTML = ''; return; }
+  if (!lastResult || !lastReroll) { rollPlaceholders(); return; }
   const showNovel = document.getElementById('chkNovel').checked;
   grid.innerHTML = '';
   lastReroll.samples.forEach((s, idx) => {
     const box = document.createElement('div');
-    box.style.background = '#070d10';
-    box.style.border = '1px solid #1d2f38';
-    box.style.borderRadius = '6px';
-    box.style.padding = '6px';
     const hdr = document.createElement('div');
-    hdr.style.display = 'flex';
-    hdr.style.justifyContent = 'space-between';
-    hdr.style.alignItems = 'center';
-    hdr.style.marginBottom = '5px';
+    hdr.className = 'pane-head';
     const t = document.createElement('div');
     t.className = 'pane-title';
     t.style.fontSize = '0.72rem';
@@ -2158,7 +2342,7 @@ function renderRerollGrid() {
 async function runReroll(useSolved) {
   if (!lastResult || (useSolved && !selCell)) return;
   const title = document.getElementById('rerollTitle');
-  title.textContent = `Rolling 4 fresh ${useSolved ? 'Solved' : 'Original'} seeds...`;
+  title.textContent = `Rolling 4 fresh ${useSolved ? 'solved' : 'original'} seeds…`;
   try {
     const payload = {
       width: lastResult.bw,
@@ -2181,10 +2365,12 @@ async function runReroll(useSolved) {
     const data = await resp.json();
     if (data.error) throw new Error(data.error);
     lastReroll = { ...data, isSolved: useSolved };
-    title.textContent = `Live 4× (${useSolved ? 'Solved' : 'Original'}) · ${data.passed}/${data.total} passed in ${data.elapsedMs} ms`;
+    title.classList.remove('is-error');
+    title.textContent = `4 rolls from ${useSolved ? 'solved' : 'original'}: ${data.passed}/${data.total} passed in ${data.elapsedMs} ms`;
     renderRerollGrid();
   } catch (err) {
-    title.textContent = 'Reroll error: ' + err.message;
+    title.classList.add('is-error');
+    title.textContent = 'Reroll ' + friendlyError(err).replace(/^Error/, 'error');
   }
 }
 
@@ -2232,7 +2418,7 @@ document.getElementById('btnWatchCollapse').onclick = async () => {
   if (!lastResult || !selCell) return;
   stopAnimations();
   const title = document.getElementById('afterTitle');
-  title.textContent = 'Recording AC-4 collapse crystallization...';
+  title.textContent = 'Recording the collapse…';
   try {
     const payload = {
       width: lastResult.bw,
@@ -2273,12 +2459,12 @@ document.getElementById('btnWatchCollapse').onclick = async () => {
           ctx.fillRect(x * px, y * px, px, px);
         }
       }
-      title.textContent = `Crystallizing · step ${fi + 1}/${frames.length} (${data.elapsedMs} ms solve)`;
+      title.textContent = `Collapsing, step ${fi + 1}/${frames.length} (${data.elapsedMs} ms solve)`;
       fi++;
       if (fi >= frames.length) {
         clearInterval(traceTimer);
         traceTimer = null;
-        title.textContent = `Collapse Complete · ${frames.length} steps (${data.elapsedMs} ms)`;
+        title.textContent = `Collapse complete, ${frames.length} steps (${data.elapsedMs} ms)`;
         morphMap = data.finalPixels; morphW = data.w; morphH = data.h;
       }
     }, 36);
@@ -2319,7 +2505,7 @@ async function tickLivingMorph() {
       ctx.lineWidth = 2;
       ctx.strokeRect(data.px * px + 1, data.py * px + 1, data.pw * px - 2, data.ph * px - 2);
       ctx.lineWidth = 1;
-      document.getElementById('afterTitle').textContent = `Living Morph · re-solved ${data.pw}×${data.ph} patch in ${data.elapsedMs} ms`;
+      document.getElementById('afterTitle').textContent = `Living Morph: re-solved ${data.pw}×${data.ph} patch in ${data.elapsedMs} ms`;
     }
   } catch { }
   if (morphActive) setTimeout(tickLivingMorph, 240);
@@ -2399,6 +2585,10 @@ const wfcBg = (() => {
   const NX = 84, NY = 48;
   const curField = new Float32Array(NX * NY);
   const tgtField = new Float32Array(NX * NY);
+  // Contours are traced on a 2x upsampled copy of the field so curves bend instead of kinking at every coarse cell.
+  const FX = (NX - 1) * 2 + 1, FY = (NY - 1) * 2 + 1;
+  const fineRows = new Float32Array(NY * FX);
+  const fine = new Float32Array(FX * FY);
   let targetDirty = true;
   let compiling = false;
   let sweepX = 0;
@@ -2579,28 +2769,52 @@ const wfcBg = (() => {
 
   function renderContours() {
     ctx.clearRect(0, 0, cv.width, cv.height);
-    const sx = cv.width / (NX - 1);
-    const sy = cv.height / (NY - 1);
+    const sx = cv.width / (FX - 1);
+    const sy = cv.height / (FY - 1);
 
     // Subtle slow meandering phase wave so contours breathe serenely even while idle
-    const breathe = Math.sin(time * 0.55) * 0.14;
-    const shift = Math.cos(time * 0.32) * 0.10;
+    // Kept well under one contour interval (4.3 / 19 = 0.226). At the old 0.14 + 0.10 the offset
+    // swung past a whole interval, so lines swept through each other's places and kept merging
+    // and splitting at every saddle, back and forth, for as long as the page was open.
+    const breathe = Math.sin(time * 0.55) * 0.05;
+    const shift = Math.cos(time * 0.32) * 0.035;
 
     // 5 batched segment lists (one per gradient-crowding color band -> just 5 crisp stroke calls!)
     const segs = [[], [], [], [], []];
     const numLevels = 19;
     const minL = -2.15, maxL = 2.15;
 
-    for (let gy = 0; gy < NY - 1; gy++) {
-      const row0 = gy * NX, row1 = row0 + NX;
-      const v = gy / (NY - 1);
-      for (let gx = 0; gx < NX - 1; gx++) {
-        const u = gx / (NX - 1);
-        const drift = breathe * Math.sin(u * 6.5 + time * 0.4) + shift * Math.cos(v * 5.0 - time * 0.3);
-        const v0 = curField[row0 + gx] + drift;
-        const v1 = curField[row0 + gx + 1] + drift;
-        const v2 = curField[row1 + gx + 1] + drift;
-        const v3 = curField[row1 + gx] + drift;
+    // Catmull-Rom midpoints (weights -1, 9, 9, -1 over 16): first along rows, then down columns.
+    for (let y = 0; y < NY; y++) {
+      const r = y * NX, o = y * FX;
+      for (let x = 0; x < NX - 1; x++) {
+        const p0 = curField[r + Math.max(0, x - 1)], p1 = curField[r + x], p2 = curField[r + x + 1], p3 = curField[r + Math.min(NX - 1, x + 2)];
+        fineRows[o + x * 2] = p1;
+        fineRows[o + x * 2 + 1] = (-p0 + 9 * p1 + 9 * p2 - p3) / 16;
+      }
+      fineRows[o + FX - 1] = curField[r + NX - 1];
+    }
+    // The drift is added per vertex. Adding it per cell gave neighbouring cells different values on
+    // their shared edge, so each contour's segments failed to meet and the line looked broken.
+    for (let fx = 0; fx < FX; fx++) {
+      const du = breathe * Math.sin((fx / (FX - 1)) * 6.5 + time * 0.4);
+      for (let y = 0; y < NY; y++) {
+        const p1 = fineRows[y * FX + fx];
+        fine[(y * 2) * FX + fx] = p1 + du + shift * Math.cos(((y * 2) / (FY - 1)) * 5.0 - time * 0.3);
+        if (y < NY - 1) {
+          const p0 = fineRows[Math.max(0, y - 1) * FX + fx], p2 = fineRows[(y + 1) * FX + fx], p3 = fineRows[Math.min(NY - 1, y + 2) * FX + fx];
+          fine[(y * 2 + 1) * FX + fx] = (-p0 + 9 * p1 + 9 * p2 - p3) / 16 + du + shift * Math.cos(((y * 2 + 1) / (FY - 1)) * 5.0 - time * 0.3);
+        }
+      }
+    }
+
+    for (let gy = 0; gy < FY - 1; gy++) {
+      const row0 = gy * FX, row1 = row0 + FX;
+      for (let gx = 0; gx < FX - 1; gx++) {
+        const v0 = fine[row0 + gx];
+        const v1 = fine[row0 + gx + 1];
+        const v2 = fine[row1 + gx + 1];
+        const v3 = fine[row1 + gx];
 
         const cMin = Math.min(v0, v1, v2, v3);
         const cMax = Math.max(v0, v1, v2, v3);
@@ -2609,7 +2823,7 @@ const wfcBg = (() => {
         // Local gradient magnitude == contour crowding == current speed!
         const dfx = (v1 + v2 - v0 - v3) * 0.5;
         const dfy = (v3 + v2 - v0 - v1) * 0.5;
-        const grad = Math.hypot(dfx, dfy);
+        const grad = Math.hypot(dfx, dfy) * 2; // fine cells are half the size, so differences are halved
         const normGrad = Math.min(1, grad * (compiling ? 4.3 : 3.6));
         const band = normGrad < 0.22 ? 0 : normGrad < 0.42 ? 1 : normGrad < 0.64 ? 2 : normGrad < 0.82 ? 3 : 4;
         const out = segs[band];
@@ -2683,7 +2897,8 @@ const wfcBg = (() => {
     if (targetDirty) rebuildWfcScalarTarget();
 
     // Silky-slow interpolation toward WFC target heightfield -> serene, majestic eddy morphing!
-    const lerp = compiling ? 0.042 : 0.008;
+    const lerp = compiling ? 0.042 : boostFrames > 0 ? 0.05 : 0.008;
+    if (boostFrames > 0) boostFrames--;
     for (let i = 0; i < curField.length; i++) {
       curField[i] += (tgtField[i] - curField[i]) * lerp;
     }
@@ -2698,6 +2913,20 @@ const wfcBg = (() => {
     b.classList.toggle('is-on', motionEnabled);
     b.title = motionEnabled ? 'Background motion: On' : 'Background motion: Off';
   }
+
+  // Throw the whole field away and solve a fresh one. With motion on, the contours flow into the new
+  // layout (briefly faster than the idle drift, so the click visibly does something). With motion off
+  // there is no animation loop, so the new chart is drawn at once.
+  let boostFrames = 0;
+  function newBackground() {
+    domains.fill(0xFFFF);
+    collapsed.fill(-1);
+    solveAllFast();
+    rebuildWfcScalarTarget();
+    if (motionEnabled) boostFrames = 120;
+    else { curField.set(tgtField); renderContours(); }
+  }
+  document.getElementById('btnNewBg').onclick = newBackground;
 
   window.addEventListener('resize', resize);
   resize();

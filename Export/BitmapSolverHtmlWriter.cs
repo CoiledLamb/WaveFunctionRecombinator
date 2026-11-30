@@ -192,7 +192,7 @@ public static class BitmapSolverHtmlWriter
 const D = __DATA_JSON__;
 document.getElementById('title').textContent = `WFR N=3 Bitmap Compiler — ${D.name} (${D.bw}×${D.bh})`;
 document.getElementById('sub').textContent = `AC-4 exact 3×3 D4 Overlapping WFC pixel evolution across real Caves of Qud canyons (0 cliff breaches).`;
-document.getElementById('xLbl').textContent = `Playable Main-Warren Coverage % (${D.minX} → ${D.maxX})`;
+document.getElementById('xLbl').textContent = `Playable floor % (${D.minX} → ${D.maxX})`;
 document.getElementById('yLbl').textContent = `Connected Rooms in Size Range (${D.minY} → ${D.maxY})`;
 document.getElementById('stats').innerHTML = `
   <span>Evaluated: <b>${D.totalEvaluated}</b></span>
