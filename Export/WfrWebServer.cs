@@ -1781,7 +1781,26 @@ function cellInk(r, g, b) {
   const dark = (L + 0.05) / 0.0505, light = 1.05 / (L + 0.05);
   return dark >= light ? '#010507' : '#ffffff';
 }
+// Transparent palette entries draw as a checkerboard in two of the theme's own blues, so they
+// read as "empty" instead of black. One shared pattern, aligned to each canvas's origin.
+let checkerFill = null;
+function checker() {
+  if (!checkerFill) {
+    const css = getComputedStyle(document.documentElement);
+    const c = document.createElement('canvas');
+    c.width = c.height = 8;
+    const x = c.getContext('2d');
+    x.fillStyle = css.getPropertyValue('--bg').trim() || '#040b10';
+    x.fillRect(0, 0, 8, 8);
+    x.fillStyle = css.getPropertyValue('--deep-navy').trim() || '#05223d';
+    x.fillRect(0, 0, 4, 4); x.fillRect(4, 4, 4, 4);
+    checkerFill = x.createPattern(c, 'repeat');
+  }
+  return checkerFill;
+}
 function rgb(pal, idx) {
+  const o = pal && pal[idx];
+  if (o && o.length > 3 && o[3] < 128) return checker();
   const dp = displayPalette(pal);
   const c = (dp && dp[idx]) || [255, 0, 255];
   return `rgb(${c[0]},${c[1]},${c[2]})`;

@@ -219,8 +219,25 @@ function fitColor(f) {
   return `rgb(${r},${g},${b})`;
 }
 
+// Transparent entries draw as a checkerboard in the page's own colors instead of black.
+let checkerFill = null;
+function checker() {
+  if (!checkerFill) {
+    const css = getComputedStyle(document.documentElement);
+    const c = document.createElement('canvas');
+    c.width = c.height = 8;
+    const x = c.getContext('2d');
+    x.fillStyle = css.getPropertyValue('--bg').trim() || '#0e171b';
+    x.fillRect(0, 0, 8, 8);
+    x.fillStyle = css.getPropertyValue('--border').trim() || '#273e47';
+    x.fillRect(0, 0, 4, 4); x.fillRect(4, 4, 4, 4);
+    checkerFill = x.createPattern(c, 'repeat');
+  }
+  return checkerFill;
+}
 function rgbStr(idx) {
   const c = D.palette[idx] || [255, 0, 255];
+  if (c.length > 3 && c[3] < 128) return checker();
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
