@@ -54,7 +54,9 @@ public static class SelfTest
     // the search itself changed. Measured with the .NET 10 runtime on Linux x64.
     // Re-captured for #15: motif fidelity now compares 2x2 motifs under the profile's symmetry
     // (was 97.7315 before; the same run with symmetry-blind motifs still gives that).
-    private const double GoldenFitness = 97.6415;
+    // Re-captured for #17: the entropy heap draws tie-break jitter once per cell at tick 0 instead of every
+    // step, so rollouts take a different random stream (was 97.6415 with the linear scan).
+    private const double GoldenFitness = 97.8838;
     private const int GoldenFilled = 24;
 
     private static List<WfrElite> Elites(WfrCompileResult r)
@@ -541,7 +543,7 @@ public static class SelfTest
     public static int Run(string? filter)
     {
         int failed = 0, ran = 0;
-        foreach (var (name, body) in All().Concat(StaticDeadPatternTests.All()))
+        foreach (var (name, body) in All().Concat(StaticDeadPatternTests.All()).Concat(BorderPinTests.All()).Concat(EntropyHeapTests.All()))
         {
             if (filter is not null && !name.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
             ran++;
