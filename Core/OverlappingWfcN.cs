@@ -279,6 +279,17 @@ public sealed class OverlappingWorkspace
     public ulong[] ScratchPinMask = new ulong[16];
     public WfcWorkspace EvalWs = new();
 
+    /// <summary>When set, failed rollouts on this workspace record where and why they contradicted.</summary>
+    public ContradictionLog? Contradictions;
+
+    /// <summary>
+    /// When true, tick 0 bans every pattern that has no possible neighbor on a side where the cell has one
+    /// (<c>InitialCompatTemplate[p * 4 + d] == 0</c>) and propagates. Those patterns can never be part of a
+    /// finished map there, so this only removes doomed choices. No effect on periodic-input models, which
+    /// never have such patterns. Off by default: it changes rollouts for non-periodic inputs.
+    /// </summary>
+    public bool PreBanDeadPatterns;
+
     public void EnsureCapacity(int gridSize, int activeCount, int patternCount, int words)
     {
         if (GridToActive.Length < gridSize)
@@ -554,6 +565,7 @@ public static class OverlappingWfcSolver
                     {
                         if (!Ban(model, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, ai, p))
                         {
+                            LogTickZero(ws, model, a2g, w, h, ai, p, ContradictionCause.Pin);
                             symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
                             return false;
                         }
@@ -610,6 +622,7 @@ public static class OverlappingWfcSolver
                             toBan &= toBan - 1;
                             if (!Ban(model, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, ai, p))
                             {
+                                LogTickZero(ws, model, a2g, w, h, ai, p, ContradictionCause.Pin);
                                 symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
                                 return false;
                             }
@@ -633,6 +646,7 @@ public static class OverlappingWfcSolver
                     {
                         if (!Ban(model, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, ai, p))
                         {
+                            LogTickZero(ws, model, a2g, w, h, ai, p, ContradictionCause.Pin);
                             symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
                             return false;
                         }
@@ -641,7 +655,14 @@ public static class OverlappingWfcSolver
             }
         }
 
-        if (stackTop > 0 && !PropagateAc4(model, alive, compat, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h, periodic))
+        // Tick-0 static pre-ban: patterns with no possible neighbor on a side that has a neighbor cell
+        if (ws.PreBanDeadPatterns && !PreBanDead(model, ws, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, activeN, w, h, periodic))
+        {
+            symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
+            return false;
+        }
+
+        if (stackTop > 0 && !PropagateAc4(model, alive, compat, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h, periodic, ws.Contradictions, 0))
         {
             symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
             return false;
@@ -751,7 +772,7 @@ public static class OverlappingWfcSolver
                 }
             }
 
-            if (stackTop > 0 && !PropagateAc4(model, alive, compat, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h, periodic))
+            if (stackTop > 0 && !PropagateAc4(model, alive, compat, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h, periodic, ws.Contradictions, observeSteps + 1))
             {
                 symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
                 return false;
@@ -839,6 +860,87 @@ public static class OverlappingWfcSolver
         return rgb;
     }
 
+    private static int FirstAlive(ulong[] alive, int ai, int words)
+    {
+        int off = ai * words;
+        for (int wd = 0; wd < words; wd++)
+            if (alive[off + wd] != 0) return (wd << 6) + BitOperations.TrailingZeroCount(alive[off + wd]);
+        return -1;
+    }
+
+    private static void LogTickZero(OverlappingWorkspace ws, OverlappingModel3x3 model, int[] a2g, int w, int h, int ai, int p, ContradictionCause cause)
+    {
+        var log = ws.Contradictions;
+        if (log is null) return;
+        int gi = a2g[ai];
+        log.Record(model.PatternCount, w, h, new ContradictionEvent(gi % w, gi / w, p, -1, -1, -1, -1, 0, cause));
+    }
+
+    private static bool PreBanDead(
+        OverlappingModel3x3 model,
+        OverlappingWorkspace ws,
+        ulong[] alive,
+        int[] pops,
+        double[] sumW,
+        double[] sumWLW,
+        bool[] entDirty,
+        int[] banCell,
+        int[] banPat,
+        ref int stackTop,
+        int[] g2a,
+        int[] a2g,
+        int activeN,
+        int w,
+        int h,
+        bool periodic)
+    {
+        int pCount = model.PatternCount;
+        var template = model.InitialCompatTemplate;
+
+        // Patterns missing a neighbor on side d, as one bitmask per side. Empty for periodic-input models.
+        int words = model.Words;
+        Span<ulong> deadOnSide = words * 4 <= 64 ? stackalloc ulong[words * 4] : new ulong[words * 4];
+        bool any = false;
+        for (int p = 0; p < pCount; p++)
+            for (int d = 0; d < 4; d++)
+                if (template[p * 4 + d] == 0) { deadOnSide[d * words + (p >> 6)] |= 1UL << (p & 63); any = true; }
+        if (!any) return true;
+
+        for (int ai = 0; ai < activeN; ai++)
+        {
+            int gi = a2g[ai];
+            int gx = gi % w, gy = gi / w;
+            for (int d = 0; d < 4; d++)
+            {
+                int nx = gx + Dir.Dx[d], ny = gy + Dir.Dy[d];
+                if (periodic)
+                {
+                    if (nx < 0) nx += w; else if (nx >= w) nx -= w;
+                    if (ny < 0) ny += h; else if (ny >= h) ny -= h;
+                }
+                else if ((uint)nx >= (uint)w || (uint)ny >= (uint)h) continue;
+                if (g2a[ny * w + nx] < 0) continue;
+
+                for (int wd = 0; wd < words; wd++)
+                {
+                    ulong bits = deadOnSide[d * words + wd] & alive[ai * words + wd];
+                    int baseId = wd << 6;
+                    while (bits != 0)
+                    {
+                        int p = baseId + BitOperations.TrailingZeroCount(bits);
+                        bits &= bits - 1;
+                        if (!Ban(model, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, ai, p))
+                        {
+                            LogTickZero(ws, model, a2g, w, h, ai, p, ContradictionCause.PreBan);
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool Ban(
         OverlappingModel3x3 model,
@@ -887,7 +989,9 @@ public static class OverlappingWfcSolver
         int[] a2g,
         int w,
         int h,
-        bool periodic)
+        bool periodic,
+        ContradictionLog? log,
+        int step)
     {
         int pCount = model.PatternCount;
         int cellCompatStride = pCount * 4;
@@ -933,7 +1037,15 @@ public static class OverlappingWfcSolver
                     if (--compat[cIdx] == 0)
                     {
                         if (!Ban(model, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, nAi, q))
+                        {
+                            if (log is not null)
+                            {
+                                int fromPattern = pops[ai] == 1 ? FirstAlive(alive, ai, model.Words) : -1;
+                                log.Record(pCount, w, h, new ContradictionEvent(
+                                    nx, ny, q, gx, gy, fromPattern, opp, step, ContradictionCause.Propagation));
+                            }
                             return false;
+                        }
                     }
                 }
             }
