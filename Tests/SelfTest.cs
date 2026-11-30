@@ -364,6 +364,31 @@ public static class SelfTest
             Check(!WfrQud.Export.WfrWebServer.IsSessionToken("abc1234", "abc123"), "longer");
         }),
 
+        ("studio_junction_check", () =>
+        {
+            // 8x8 empty map with a 2x2 block cut by the top edge: non-periodic, nothing can sit above it.
+            var px = new int[64];
+            px[4] = px[5] = px[8 + 4] = px[8 + 5] = 1;
+            var open = WfrQud.Export.WfrWebServer.CheckJunctions(px, 8, 8, 2, 1, periodicInput: false);
+            Check(open.Dead.Length > 0 && open.Seam.Length == 0, $"open: {open.Dead.Length} dead, {open.Seam.Length} seam");
+            Check(open.Dead.Length == open.Round.Length && open.Round.All(r => r >= 1), "one round per dead cell");
+            Check(open.Dead.Contains(1 * 8 + 4), "the window over the cut block (4,1) is dead");
+            Check(open.Dead.All(i => i % 8 is >= 1 and <= 6 && i / 8 is >= 1 and <= 6), "only cells with a full window");
+
+            // the same picture read as a tile: never dead, and the block only meets itself across the wrap
+            var wrap = WfrQud.Export.WfrWebServer.CheckJunctions(px, 8, 8, 2, 1, periodicInput: true);
+            Check(wrap.Dead.Length == 0, "periodic input is never dead");
+            Check(wrap.Seam.Length > 0 && wrap.Seam.All(i => i / 8 is 0 or 7 || i % 8 is 0 or 7), "seam-only cells sit on the frame");
+
+            // a clean tile has nothing to show
+            var empty = WfrQud.Export.WfrWebServer.CheckJunctions(new int[64], 8, 8, 2, 8, periodicInput: false);
+            Check(empty.Dead.Length == 0 && empty.Seam.Length == 0, "empty map is clean");
+
+            Check(Throws<InvalidDataException>(() => WfrQud.Export.WfrWebServer.CheckJunctions(px, 8, 8, 2, 3, false)), "bad symmetry");
+            Check(Throws<InvalidDataException>(() => WfrQud.Export.WfrWebServer.CheckJunctions(new int[63], 8, 8, 2, 1, false)), "wrong pixel count");
+            Check(Throws<InvalidDataException>(() => WfrQud.Export.WfrWebServer.CheckJunctions(new int[300 * 300], 300, 300, 2, 1, false)), "too big");
+        }),
+
         // ---- #13 alpha -------------------------------------------------------------------
         ("alpha_kept_apart_from_black", () =>
         {
