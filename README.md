@@ -26,7 +26,7 @@ Hand-drawn `N=3` overlapping Wave Function Collapse (WFC) samples break easily. 
 - **Five scoring profiles:** `repair`, `clusters`, `network`, `dungeon` (wall-rim rooms and corridors), and `warren` (masked canyon carving). Custom profiles load from JSON.
 - **Live compilation.** The heatmap, the best bitmap so far, and a sample collapse update as each batch finishes.
 - **39 hand-drawn dungeon presets:** room clusters, corridor junctions, paired rooms, chambers, and loop rings. Load one, or pick several and pack them into one sample.
-- **A workbench for checking results.** Roll four new maps, replay a collapse step by step (`Watch Collapse`), and re-solve random patches in a loop (`Morph`). The solved sample, a composed sample, and any generated map each save as a 1:1 PNG in the original palette.
+- **A workbench for checking results.** Roll four new maps, replay a collapse step by step (`watch collapse`), and re-solve random patches in a loop (`morph`). The solved sample, a composed sample, and any generated map each save as a 1:1 PNG in the original palette.
 
 ## How It Works
 
@@ -41,7 +41,7 @@ Under the hood, WFR runs a tight three-step evolutionary loop across all your CP
 ## In Action
 
 ### Watching a collapse (`cluster_01`)
-A wall-rim dungeon preset resolving step by step, recorded with `Watch Collapse`:
+A wall-rim dungeon preset resolving step by step, recorded with `watch collapse`:
 
 <p align="center">
   <img src="docs/images/cluster_01_collapse.gif" alt="cluster_01 Live AC-4 Collapse Crystallization" width="540">
