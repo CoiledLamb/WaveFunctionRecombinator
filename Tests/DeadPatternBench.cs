@@ -126,8 +126,8 @@ public static class DeadPatternBench
         var roadModel = OverlappingModel3x3.Compile(road.Pixels, road.Width, road.Height, road.Palette.Length, 0, true, 8)!;
         foreach (var (label, make) in new (string, Func<OverlappingWorkspace>)[]
         {
-            ("no log, no pre-ban", () => new OverlappingWorkspace()),
-            ("log attached", () => new OverlappingWorkspace { Contradictions = new ContradictionLog() }),
+            ("no log, no pre-ban", () => new OverlappingWorkspace { PreBanDeadPatterns = false }),
+            ("log attached", () => new OverlappingWorkspace { Contradictions = new ContradictionLog(), PreBanDeadPatterns = false }),
             ("pre-ban on (no-op here)", () => new OverlappingWorkspace { PreBanDeadPatterns = true }),
         })
         {

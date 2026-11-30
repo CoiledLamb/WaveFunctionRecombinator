@@ -135,7 +135,7 @@ public static class StaticDeadPatternTests
         {
             var bmp = Inputs().First(b => b.Name == "road_web_2color");
             var model = OverlappingModel3x3.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: true, symmetry: 8)!;
-            var wsA = new OverlappingWorkspace();
+            var wsA = new OverlappingWorkspace { PreBanDeadPatterns = false };
             var wsB = new OverlappingWorkspace { PreBanDeadPatterns = true };
             for (ulong seed = 1; seed <= 20; seed++)
             {
@@ -145,12 +145,26 @@ public static class StaticDeadPatternTests
                 Check(oa == ob && sa.AsSpan().SequenceEqual(sb), $"seed {seed} differs");
             }
         }),
+        ("prebans_on_by_default", () =>
+        {
+            Check(new OverlappingWorkspace().PreBanDeadPatterns, "default workspace pre-bans");
+            var bmp = Inputs().First(b => b.Name == "archipelago_4color");
+            var model = OverlappingModel3x3.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: false, symmetry: 8)!;
+            var ws = new OverlappingWorkspace();
+            int pass = 0;
+            for (ulong seed = 1; seed <= 20; seed++)
+            {
+                var r = new FastRng(seed);
+                if (OverlappingWfcSolver.SolveOpen(model, 48, 32, ref r, ws, out _)) pass++;
+            }
+            Check(pass >= 15, $"non-periodic archipelago sym 8 should mostly pass now, got {pass}/20");
+        }),
         ("contradiction_log_one_per_failure", () =>
         {
             var bmp = Inputs().First(b => b.Name == "archipelago_4color");
             var model = OverlappingModel3x3.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: false, symmetry: 1)!;
             var log = new ContradictionLog();
-            var ws = new OverlappingWorkspace { Contradictions = log };
+            var ws = new OverlappingWorkspace { Contradictions = log, PreBanDeadPatterns = false };
             int fails = 0;
             for (ulong seed = 1; seed <= 60; seed++)
             {

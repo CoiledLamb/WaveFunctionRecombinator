@@ -286,9 +286,9 @@ public sealed class OverlappingWorkspace
     /// When true, tick 0 bans every pattern that has no possible neighbor on a side where the cell has one
     /// (<c>InitialCompatTemplate[p * 4 + d] == 0</c>) and propagates. Those patterns can never be part of a
     /// finished map there, so this only removes doomed choices. No effect on periodic-input models, which
-    /// never have such patterns. Off by default: it changes rollouts for non-periodic inputs.
+    /// never have such patterns. On by default; turn it off only to reproduce pre-#6 rollouts.
     /// </summary>
-    public bool PreBanDeadPatterns;
+    public bool PreBanDeadPatterns = true;
 
     public void EnsureCapacity(int gridSize, int activeCount, int patternCount, int words)
     {
