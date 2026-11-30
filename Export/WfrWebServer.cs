@@ -2818,13 +2818,19 @@ document.getElementById('btnWatchCollapse').onclick = async () => {
     cv.width = data.w * px;
     cv.height = data.h * px;
     const ctx = cv.getContext('2d');
+    // A cell that ends transparent draws as the checkerboard once its frame color is the transparent
+    // entry's own color, i.e. once it has collapsed there (the frames only carry rgb, no alpha).
+    const tracePal = payload.palette; // the colors the frames were drawn in
+    const isClear = s => { const c = lastResult.palette[s]; return !!c && c.length > 3 && c[3] < 128; };
     let fi = 0;
     traceTimer = setInterval(() => {
       const rgbArr = frames[fi];
       for (let y = 0; y < data.h; y++) {
         for (let x = 0; x < data.w; x++) {
           const o = (y * data.w + x) * 3;
-          ctx.fillStyle = `rgb(${rgbArr[o]},${rgbArr[o+1]},${rgbArr[o+2]})`;
+          const fin = data.finalPixels[y * data.w + x];
+          const clear = isClear(fin) && rgbArr[o] === tracePal[fin][0] && rgbArr[o+1] === tracePal[fin][1] && rgbArr[o+2] === tracePal[fin][2];
+          ctx.fillStyle = clear ? checker() : `rgb(${rgbArr[o]},${rgbArr[o+1]},${rgbArr[o+2]})`;
           ctx.fillRect(x * px, y * px, px, px);
         }
       }
