@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace WfrQud.Core;
 
 /// <summary>
-/// Static arc-consistency check over the 3x3 pattern set of a bitmap (or any sub-rectangle of one),
+/// Static arc-consistency check over the N x N (default 3x3) pattern set of a bitmap (or any sub-rectangle of one),
 /// run before a single WFC rollout (issue #6, first half).
 ///
 /// A pattern is "dead" when no pattern in the set can sit next to it in some direction, or when every
@@ -41,9 +41,10 @@ public static class StaticDeadPatterns
         byte[] bitmap, int width, int height,
         int rx, int ry, int rw, int rh,
         int symmetry, bool periodicInput,
-        DeadPatternWorkspace ws)
+        DeadPatternWorkspace ws,
+        int patternSize = 3)
     {
-        Run(bitmap, width, height, rx, ry, rw, rh, symmetry, periodicInput, ws);
+        Run(bitmap, width, height, rx, ry, rw, rh, symmetry, periodicInput, ws, patternSize);
         return ws.Summary;
     }
 
@@ -52,16 +53,17 @@ public static class StaticDeadPatterns
         byte[] bitmap, int width, int height,
         int rx, int ry, int rw, int rh,
         int symmetry, bool periodicInput,
-        DeadPatternWorkspace? ws = null)
+        DeadPatternWorkspace? ws = null,
+        int patternSize = 3)
     {
         ws ??= new DeadPatternWorkspace();
-        Run(bitmap, width, height, rx, ry, rw, rh, symmetry, periodicInput, ws);
+        Run(bitmap, width, height, rx, ry, rw, rh, symmetry, periodicInput, ws, patternSize);
         return ws.ToReport();
     }
 
     /// <summary>Whole-bitmap overload.</summary>
-    public static DeadPatternReport Analyze(byte[] bitmap, int width, int height, int symmetry, bool periodicInput, DeadPatternWorkspace? ws = null)
-        => Analyze(bitmap, width, height, 0, 0, width, height, symmetry, periodicInput, ws);
+    public static DeadPatternReport Analyze(byte[] bitmap, int width, int height, int symmetry, bool periodicInput, DeadPatternWorkspace? ws = null, int patternSize = 3)
+        => Analyze(bitmap, width, height, 0, 0, width, height, symmetry, periodicInput, ws, patternSize);
 
     /// <summary>
     /// The same pruning on an already compiled model, from its support table
@@ -111,83 +113,41 @@ public static class StaticDeadPatterns
         byte[] bitmap, int width, int height,
         int rx, int ry, int rw, int rh,
         int symmetry, bool periodicInput,
-        DeadPatternWorkspace ws)
+        DeadPatternWorkspace ws,
+        int n)
     {
+        PatternWindow.Validate(n);
         if ((uint)rx > (uint)width || (uint)ry > (uint)height || rw < 0 || rh < 0 || rx + rw > width || ry + rh > height)
             throw new ArgumentOutOfRangeException(nameof(rx), $"rect ({rx},{ry},{rw}x{rh}) is outside the {width}x{height} bitmap");
         if (bitmap.Length < width * height)
             throw new ArgumentException("bitmap is smaller than width x height", nameof(bitmap));
 
         int cells = rw * rh;
-        int variantsPerWindow = symmetry <= 1 ? 1 : (symmetry >= 4 ? 4 : 1) * ((symmetry >= 8 || symmetry == 2) ? 2 : 1);
-        ws.Begin(rx, ry, rw, rh, symmetry, periodicInput, cells, cells * variantsPerWindow);
+        ws.Begin(rx, ry, rw, rh, symmetry, periodicInput, n, cells, cells * PatternWindow.VariantCount(symmetry));
 
-        if (rw < 1 || rh < 1 || (!periodicInput && (rw < 3 || rh < 3)))
+        if (rw < 1 || rh < 1 || (!periodicInput && (rw < n || rh < n)))
         {
             ws.FinishEmpty();
             return;
         }
 
         // ---- 1. extract patterns, same order and ids as OverlappingModel3x3.Compile --------------
-        Span<byte> buf = stackalloc byte[9];
-        Span<byte> rot = stackalloc byte[9];
-        Span<byte> mir = stackalloc byte[9];
+        Span<byte> buf = stackalloc byte[16];
+        Span<ulong> codes = stackalloc ulong[8];
         Span<int> variantIds = stackalloc int[8];
 
-        int start = periodicInput ? 0 : 1;
-        int maxY = periodicInput ? rh : rh - 2;
-        int maxX = periodicInput ? rw : rw - 2;
+        int start = PatternWindow.FirstAnchor(n, periodicInput);
+        int countY = PatternWindow.Positions(rh, n, periodicInput);
+        int countX = PatternWindow.Positions(rw, n, periodicInput);
 
-        for (int y = start; y < start + maxY; y++)
+        for (int y = start; y < start + countY; y++)
         {
-            for (int x = start; x < start + maxX; x++)
+            for (int x = start; x < start + countX; x++)
             {
-                int k = 0;
-                for (int dy = -1; dy <= 1; dy++)
-                {
-                    int sy = y + dy;
-                    if (sy < 0) sy += rh; else if (sy >= rh) sy -= rh;
-                    int row = (ry + sy) * width + rx;
-                    for (int dx = -1; dx <= 1; dx++)
-                    {
-                        int sx = x + dx;
-                        if (sx < 0) sx += rw; else if (sx >= rw) sx -= rw;
-                        buf[k++] = bitmap[row + sx];
-                    }
-                }
-
-                bool interior = x >= 1 && x <= rw - 2 && y >= 1 && y <= rh - 2;
-                int nv = 0;
-                if (symmetry <= 1)
-                {
-                    variantIds[nv++] = ws.AddPattern(Encode(buf), interior);
-                }
-                else
-                {
-                    buf.CopyTo(rot);
-                    int rots = symmetry >= 4 ? 4 : 1;
-                    bool reflect = symmetry >= 8 || symmetry == 2;
-                    for (int r = 0; r < rots; r++)
-                    {
-                        variantIds[nv++] = ws.AddPattern(Encode(rot), interior);
-                        if (reflect)
-                        {
-                            for (int py = 0; py < 3; py++)
-                            {
-                                mir[py * 3 + 0] = rot[py * 3 + 2];
-                                mir[py * 3 + 1] = rot[py * 3 + 1];
-                                mir[py * 3 + 2] = rot[py * 3 + 0];
-                            }
-                            variantIds[nv++] = ws.AddPattern(Encode(mir), interior);
-                        }
-                        byte t0 = rot[6], t1 = rot[3], t2 = rot[0];
-                        byte t3 = rot[7], t4 = rot[4], t5 = rot[1];
-                        byte t6 = rot[8], t7 = rot[5], t8 = rot[2];
-                        rot[0] = t0; rot[1] = t1; rot[2] = t2;
-                        rot[3] = t3; rot[4] = t4; rot[5] = t5;
-                        rot[6] = t6; rot[7] = t7; rot[8] = t8;
-                    }
-                }
+                PatternWindow.Read(bitmap, width, rx, ry, rw, rh, x, y, n, buf);
+                bool interior = PatternWindow.Inside(x, y, rw, rh, n);
+                int nv = PatternWindow.Variants(buf, n, symmetry, codes);
+                for (int v = 0; v < nv; v++) variantIds[v] = ws.AddPattern(codes[v], interior);
 
                 // The first window that shows any member of a symmetry orbit shows all of them.
                 int orbit = ws.Orbit[variantIds[0]];
@@ -201,14 +161,6 @@ public static class StaticDeadPatterns
         // ---- 2. arc-consistency pruning over overlap-key buckets ------------------------------
         ws.Prune();
         ws.FinishCells();
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong Encode(ReadOnlySpan<byte> p)
-    {
-        ulong c = 0;
-        for (int i = 0; i < 9; i++) c = (c << 4) | (byte)(p[i] & 0xF);
-        return c;
     }
 }
 
@@ -235,9 +187,11 @@ public sealed class DeadPatternReport
     public required int RectHeight { get; init; }
     public required int Symmetry { get; init; }
     public required bool PeriodicInput { get; init; }
+    /// <summary>Pattern side N (2, 3 or 4).</summary>
+    public int PatternSize { get; init; } = 3;
     public required DeadPatternSummary Summary { get; init; }
 
-    /// <summary>Packed 3x3 code per pattern id (same packing as Compile: 9 x 4 bits, top-left first).</summary>
+    /// <summary>Packed N x N code per pattern id (same packing as Compile: N*N x 4 bits, top-left first).</summary>
     public required ulong[] Codes { get; init; }
     /// <summary>Occurrences per pattern id, counting symmetry variants (equals the model's weights).</summary>
     public required int[] Counts { get; init; }
@@ -250,7 +204,7 @@ public sealed class DeadPatternReport
     /// <summary>Per pattern: the representative id of its symmetry orbit.</summary>
     public required int[] Orbit { get; init; }
 
-    /// <summary>Per rect cell (row-major, rect coords): pattern id of the un-rotated window centred there, or -1 (no full window).</summary>
+    /// <summary>Per rect cell (row-major, rect coords): pattern id of the un-rotated window anchored there (centred for N=3), or -1 (no full window).</summary>
     public required int[] CellPattern { get; init; }
 
     /// <summary>Per rect cell: 0 = fine, else the pruning round of the window centred there.</summary>
@@ -291,10 +245,10 @@ public sealed class DeadPatternReport
     /// </summary>
     public bool IsAlignedWith(OverlappingModel3x3 model)
     {
-        if (model.PatternCount != Codes.Length) return false;
+        if (model.PatternCount != Codes.Length || model.PatternSize != PatternSize) return false;
         for (int i = 0; i < Codes.Length; i++)
         {
-            if (model.CenterSymbol[i] != (byte)((Codes[i] >> 16) & 0xF)) return false;
+            if (model.CenterSymbol[i] != PatternWindow.Symbol(Codes[i], PatternSize)) return false;
             if (model.Weights[i] != Counts[i]) return false;
         }
         return true;
@@ -354,13 +308,13 @@ public sealed class DeadPatternWorkspace
     private int[] _queue = new int[256];
 
     internal int[] CellPattern = [];
-    private int _rx, _ry, _rw, _rh, _sym;
+    private int _rx, _ry, _rw, _rh, _sym, _size = 3;
     private bool _periodic;
     internal DeadPatternSummary Summary;
 
-    internal void Begin(int rx, int ry, int rw, int rh, int symmetry, bool periodic, int cells, int maxPatterns)
+    internal void Begin(int rx, int ry, int rw, int rh, int symmetry, bool periodic, int size, int cells, int maxPatterns)
     {
-        _rx = rx; _ry = ry; _rw = rw; _rh = rh; _sym = symmetry; _periodic = periodic;
+        _rx = rx; _ry = ry; _rw = rw; _rh = rh; _sym = symmetry; _periodic = periodic; _size = size;
         if (CellPattern.Length < cells) CellPattern = new int[Math.Max(cells, CellPattern.Length * 2)];
         Array.Fill(CellPattern, -1, 0, cells);
 
@@ -422,12 +376,6 @@ public sealed class DeadPatternWorkspace
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong Nib(ulong code, int i) => (code >> ((8 - i) * 4)) & 0xF;
-
-    private static ulong Edge6(ulong code, int a, int b, int c, int d, int e, int f)
-        => (Nib(code, a) << 20) | (Nib(code, b) << 16) | (Nib(code, c) << 12) | (Nib(code, d) << 8) | (Nib(code, e) << 4) | Nib(code, f);
-
     internal void Prune()
     {
         int n = _n;
@@ -448,14 +396,15 @@ public sealed class DeadPatternWorkspace
             _queue = new int[_round.Length];
         }
 
-        const ulong Horizontal = 1UL << 32; // marks the left/right key space
+        const ulong Horizontal = 1UL << 63; // marks the left/right key space (halves use at most 48 bits)
+        int size = _size;
         for (int a = 0; a < n; a++)
         {
             ulong c = _codes[a];
-            _pKey[a * 4 + 0] = EdgeId(Edge6(c, 0, 1, 2, 3, 4, 5));              // top two rows
-            _pKey[a * 4 + 1] = EdgeId(Edge6(c, 1, 2, 4, 5, 7, 8) | Horizontal); // right two columns
-            _pKey[a * 4 + 2] = EdgeId(Edge6(c, 3, 4, 5, 6, 7, 8));              // bottom two rows
-            _pKey[a * 4 + 3] = EdgeId(Edge6(c, 0, 1, 3, 4, 6, 7) | Horizontal); // left two columns
+            _pKey[a * 4 + 0] = EdgeId(PatternWindow.Half(c, size, 0));              // top N-1 rows
+            _pKey[a * 4 + 1] = EdgeId(PatternWindow.Half(c, size, 1) | Horizontal); // right N-1 columns
+            _pKey[a * 4 + 2] = EdgeId(PatternWindow.Half(c, size, 2));              // bottom N-1 rows
+            _pKey[a * 4 + 3] = EdgeId(PatternWindow.Half(c, size, 3) | Horizontal); // left N-1 columns
         }
 
         // _alive[k * 4 + s]: alive patterns whose side s has key k.
@@ -555,7 +504,7 @@ public sealed class DeadPatternWorkspace
         return new DeadPatternReport
         {
             RectX = _rx, RectY = _ry, RectWidth = _rw, RectHeight = _rh,
-            Symmetry = _sym, PeriodicInput = _periodic, Summary = Summary,
+            Symmetry = _sym, PeriodicInput = _periodic, PatternSize = _size, Summary = Summary,
             Codes = _codes.AsSpan(0, n).ToArray(),
             Counts = _counts.AsSpan(0, n).ToArray(),
             DeadRound = n == 0 ? [] : _round.AsSpan(0, n).ToArray(),

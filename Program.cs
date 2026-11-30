@@ -20,7 +20,8 @@ if (mode is "help" or "--help" or "-h")
     Options:
       --profile <repair|clusters|network|dungeon|custom.json>   Scoring profile (default: repair)
       --sym <1|2|4|8>                 Pattern symmetry (1=none, 2=flipX, 4=rotations, 8=D4)
-      --periodic-input <true|false>   Wrap sample PNG edges when extracting 3x3 patches
+      --n <2|3|4>                     Overlapping pattern size N (default 3; 4 = 2-tile-thick walls, 2 = coarse tile grammars)
+      --periodic-input <true|false>   Wrap sample PNG edges when extracting N x N patches
       --periodic-output <true|false>  Wrap generated map edges (for seamless tileable outputs)
       --ground <color_index>          Pin bottom row to color index (side-view platformers/facades)
       --sky <color_index>             Pin top row to color index
@@ -91,6 +92,7 @@ int? maxDiffs = GetArg(args, "--max-diffs") is { } md ? int.Parse(md) : null;
 bool? perInOverride = GetArg(args, "--periodic-input") is { } pi ? bool.Parse(pi) : null;
 bool? perOutOverride = GetArg(args, "--periodic-output") is { } po ? bool.Parse(po) : null;
 int? groundOverride = GetArg(args, "--ground") is { } gc ? int.Parse(gc) : null;
+int? patternSizeOverride = GetArg(args, "--n") is { } nArg ? int.Parse(nArg) : null;
 int? skyOverride = GetArg(args, "--sky") is { } skc ? int.Parse(skc) : null;
 bool? closedOverride = GetArg(args, "--closed") is { } cb ? bool.Parse(cb) : null;
 int? bgColorOverride = GetArg(args, "--bg-color") is { } bgc ? int.Parse(bgc) : null;
@@ -434,6 +436,11 @@ if (mode == "recombine-canyon")
         canyon: args.Any(a => a.Equals("--canyon", StringComparison.OrdinalIgnoreCase)));
     if (noCrop) profile = profile with { AutoCropBorder = false };
     if (skyOverride is { } skyC) profile = profile with { SkyColor = skyC };
+    if (patternSizeOverride is { } nSize)
+    {
+        PatternWindow.Validate(nSize);
+        profile = profile with { PatternSize = nSize };
+    }
     if (closedOverride is { } closedB) profile = profile with { ClosedBorder = closedB };
 
     IndexedBitmap bmp = inputPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
@@ -511,7 +518,7 @@ if (mode == "compile")
             var origModel = OverlappingModel3x3.Compile(
                 res.Original.Pixels, res.Original.Width, res.Original.Height,
                 res.Original.Palette.Length, res.Original.BackgroundColorIndex,
-                periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false);
+                periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false, patternSize: profile.PatternSize);
 
             var origPatternSet = WfrCompiler.Collect3x3Codes(res.Original.Pixels, res.Original.Width, res.Original.Height, profile.Symmetry, profile.PeriodicInput);
 

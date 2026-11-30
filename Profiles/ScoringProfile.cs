@@ -13,6 +13,7 @@ public sealed record ProfileTargetConfig
     public bool PeriodicInput { get; init; } = true;
     public bool PeriodicOutput { get; init; } = false;
     public int GroundColor { get; init; } = -1; // -1 = disabled; >= 0 pins bottom row to that color index
+    public int PatternSize { get; init; } = 3;  // overlapping pattern side N: 2, 3 or 4
     public int SkyColor { get; init; } = -1;    // -1 = disabled; >= 0 pins top row to that color index
     public bool ClosedBorder { get; init; } = false; // pin every edge cell to the background color (sky/ground rows win where set)
 
