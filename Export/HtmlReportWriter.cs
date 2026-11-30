@@ -128,7 +128,7 @@ public static class HtmlReportWriter
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Wave Function Recombination — MAP-Elites Archive</title>
+<title>WFR MAP-Elites Archive</title>
 <style>
   :root {
     --bg: #0f1419;
@@ -414,7 +414,7 @@ function renderExtraCard() {
     html += `<h2 style="margin-top:${DATA.subject ? '14px' : '0'}">Top Contradiction Hotspots</h2>`;
     html += `<ul class="hotspot-list">` + DATA.hotspots.map(h => `<li><code>${h.pair}</code> (${h.count}×)</li>`).join('') + `</ul>`;
   } else {
-    html += `<h2>Contradiction Diagnostics</h2><div style="font-size:0.82rem;color:var(--accent)">Zero contradiction hotspots recorded!</div>`;
+    html += `<h2>Contradiction Diagnostics</h2><div style="font-size:0.82rem;color:var(--accent)">No contradiction hotspots.</div>`;
   }
   box.innerHTML = html;
 
@@ -436,7 +436,7 @@ function renderExtraCard() {
 function renderInspector() {
   if (!selectedCell) return;
   document.getElementById('cellHeading').textContent =
-    `Cell (${selectedCell.bx}, ${selectedCell.by}) — ${DATA.axisX}: ${selectedCell.behaviorX} | ${DATA.axisY}: ${selectedCell.behaviorY}`;
+    `Cell (${selectedCell.bx}, ${selectedCell.by}), ${DATA.axisX}: ${selectedCell.behaviorX} | ${DATA.axisY}: ${selectedCell.behaviorY}`;
 
   const metricsEl = document.getElementById('metrics');
   metricsEl.innerHTML = Object.entries(selectedCell.metrics)
