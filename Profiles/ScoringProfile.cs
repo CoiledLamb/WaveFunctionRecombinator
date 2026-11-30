@@ -13,7 +13,10 @@ public sealed record ProfileTargetConfig
     public bool PeriodicInput { get; init; } = true;
     public bool PeriodicOutput { get; init; } = false;
     public int GroundColor { get; init; } = -1; // -1 = disabled; >= 0 pins bottom row to that color index
-    public int FloorColor { get; init; } = -1;  // -1 = any non-bg pixel is foreground; >= 0 = wall-rim dungeon mode (only FloorColor is walkable)
+    public int FloorColor { get; init; } = -1;  // -1 = any non-bg pixel is foreground (or inferred when WallRim); >= 0 = wall-rim dungeon mode (only FloorColor is walkable)
+    public int WallColor { get; init; } = -1;   // -1 = inferred from the picture (the color rimming the floor); >= 0 = explicit wall-rim wall
+    public int BgColor { get; init; } = -1;     // -1 = detected from the border; >= 0 = explicit background color index
+    public bool WallRim { get; init; } = false; // score as a wall-rim dungeon, finding floor/wall from the picture unless FloorColor/WallColor say
     public bool AutoCropBorder { get; init; } = true;
     public bool KeepSolidBorder { get; init; } = false;
     public int GenWidth { get; init; } = 44;
@@ -51,7 +54,13 @@ public static class UniversalMetrics
         new UInt128[12]
     );
 
-    public static Dictionary<int, double> Extract2x2Motifs(byte[] pixels, int w, int h, bool periodic)
+    /// <summary>
+    /// 2x2 motif histogram. With <paramref name="symmetry"/> 2, 4 or 8 each motif is counted under one
+    /// canonical key for its whole orbit (2 = left-right mirror, 4 = rotations, 8 = rotations and mirrors),
+    /// matching how the 3x3 pattern model treats the input, so a rotated or mirrored copy of an input
+    /// motif scores as the same motif.
+    /// </summary>
+    public static Dictionary<int, double> Extract2x2Motifs(byte[] pixels, int w, int h, bool periodic, int symmetry = 1)
     {
         var counts = new Dictionary<int, double>();
         int my = periodic ? h : h - 1;
@@ -68,6 +77,7 @@ public static class UniversalMetrics
                         | (pixels[y * w + x1] << 8)
                         | (pixels[y1 * w + x] << 4)
                         | pixels[y1 * w + x1];
+                if (symmetry > 1) key = CanonicalMotif(key, symmetry);
                 counts.TryGetValue(key, out double cur);
                 counts[key] = cur + 1.0;
                 total += 1.0;
@@ -77,6 +87,29 @@ public static class UniversalMetrics
             foreach (var k in counts.Keys.ToArray())
                 counts[k] /= total;
         return counts;
+    }
+
+    /// <summary>
+    /// Smallest key in a 2x2 motif's orbit. Key nibbles are a b / c d (a = top-left, high nibble).
+    /// The group generated for each symmetry matches <c>Collect3x3Codes</c>: 2 = identity + mirror,
+    /// 4 = the four rotations, 8 = all eight.
+    /// </summary>
+    public static int CanonicalMotif(int key, int symmetry)
+    {
+        if (symmetry <= 1) return key;
+        int a = (key >> 12) & 0xF, b = (key >> 8) & 0xF, c = (key >> 4) & 0xF, d = key & 0xF;
+        static int K(int a, int b, int c, int d) => (a << 12) | (b << 8) | (c << 4) | d;
+        int best = key;
+        if (symmetry == 2) return Math.Min(best, K(b, a, d, c));
+        bool mirror = symmetry >= 8;
+        for (int r = 0; r < 4; r++)
+        {
+            best = Math.Min(best, K(a, b, c, d));
+            if (mirror) best = Math.Min(best, K(b, a, d, c));
+            // rotate 90 degrees clockwise: a b / c d -> c a / d b
+            (a, b, c, d) = (c, a, d, b);
+        }
+        return best;
     }
 
     public static double[] ExtractColorHistogram(byte[] pixels, int colorCount)
@@ -89,9 +122,10 @@ public static class UniversalMetrics
         return hist;
     }
 
-    public static double MotifCosine(Dictionary<int, double> target, byte[] pixels, int w, int h)
+    /// <summary>Cosine between the target motif histogram and <paramref name="pixels"/>' own; <paramref name="symmetry"/> must match the one the target was extracted with.</summary>
+    public static double MotifCosine(Dictionary<int, double> target, byte[] pixels, int w, int h, int symmetry = 1)
     {
-        var gen = Extract2x2Motifs(pixels, w, h, periodic: false);
+        var gen = Extract2x2Motifs(pixels, w, h, periodic: false, symmetry: symmetry);
         double dot = 0, na = 0, nb = 0;
         foreach (var (k, v) in target)
         {
@@ -129,28 +163,11 @@ public static class UniversalMetrics
     );
 
     /// <summary>
-    /// Detects whether a 3+ color bitmap uses wall-rim semantics (0=outer rock, 1=walkable floor, 2=wall rim)
-    /// by checking if almost all color-1 floor pixels are shielded from color-0 outer rock by another color.
+    /// Whether a 3+ color bitmap reads as a wall-rim dungeon (background rock, walkable floor, wall rim),
+    /// judged from its shape alone. See <see cref="ColorRoles.Infer"/>.
     /// </summary>
     public static bool IsWallRimEncoding(byte[] pixels, int w, int h, int colorCount, byte bgColor)
-    {
-        if (colorCount < 3 || bgColor != 0) return false;
-        int floorTotal = 0, touchesBg = 0;
-        for (int y = 0; y < h; y++)
-        {
-            int row = y * w;
-            for (int x = 0; x < w; x++)
-            {
-                int i = row + x;
-                if (pixels[i] != 1) continue;
-                floorTotal++;
-                if ((x > 0 && pixels[i - 1] == 0) || (x + 1 < w && pixels[i + 1] == 0) ||
-                    (y > 0 && pixels[i - w] == 0) || (y + 1 < h && pixels[i + w] == 0))
-                    touchesBg++;
-            }
-        }
-        return floorTotal >= 8 && ((double)touchesBg / floorTotal) < 0.08;
-    }
+        => ColorRoles.Infer(pixels, w, h, colorCount, bgColor).WallRim;
 
     /// <summary>
     /// Analyzes a wall-rim dungeon (0=outer rock, floorColor=walkable rooms+corridors, other colors=walls).
@@ -167,7 +184,8 @@ public static class UniversalMetrics
         double[] targetHist,
         int minRoomSize,
         int maxRoomSize,
-        WfcWorkspace ws)
+        WfcWorkspace ws,
+        int symmetry = 1)
     {
         int n = w * h;
         ws.EnsureCapacity(n);
@@ -351,7 +369,7 @@ public static class UniversalMetrics
         double hallPct = floorCount > 0 ? (100.0 * (floorCount - roomFloorCount) / floorCount) : 0.0;
         double leakPct = (floorCount > 0 ? (100.0 * wallLeaks / floorCount) : 0.0)
                        + (wallCount > 0 ? (100.0 * orphanWalls / wallCount) : 0.0);
-        double motif = MotifCosine(targetMotifs, pixels, w, h);
+        double motif = MotifCosine(targetMotifs, pixels, w, h, symmetry);
         double balance = ColorBalanceScore(targetHist, pixels, colorCount);
 
         return new SingleRolloutMetrics(
@@ -382,7 +400,8 @@ public static class UniversalMetrics
         double[] targetHist,
         int minClusterSize,
         int maxClusterSize,
-        WfcWorkspace ws)
+        WfcWorkspace ws,
+        int symmetry = 1)
     {
         int n = w * h;
         ws.EnsureCapacity(n);
@@ -468,7 +487,7 @@ public static class UniversalMetrics
         double edgesTouched = BitOperations.PopCount((uint)largestEdgesMask) * 25.0; // 0, 25, 50, 75, 100%
         double deadPct = fgCount > 0 ? (100.0 * deadEnds / fgCount) : 0.0;
         double loopRatio = fgCount > 0 ? Math.Min(1.0, (double)degree3Plus / Math.Max(1.0, fgCount * 0.25)) : 0.0;
-        double motif = MotifCosine(targetMotifs, pixels, w, h);
+        double motif = MotifCosine(targetMotifs, pixels, w, h, symmetry);
         double balance = ColorBalanceScore(targetHist, pixels, colorCount);
 
         return new SingleRolloutMetrics(
@@ -494,13 +513,14 @@ public static class UniversalMetrics
         int minRoomSize,
         int maxRoomSize,
         WfcWorkspace ws,
-        bool wallRimMode = false)
+        bool wallRimMode = false,
+        int floorColor = 1)
     {
         var intG = new int[pixels.Length];
         if (wallRimMode)
         {
-            // Wall-rim semantics: 0=rock, 1=walkable floor (rooms+corridors), 2=constructed wall (solid!)
-            for (int i = 0; i < pixels.Length; i++) intG[i] = pixels[i] == 1 ? 1 : 0;
+            // Wall-rim semantics: only the floor color is walkable; rock and constructed walls are solid
+            for (int i = 0; i < pixels.Length; i++) intG[i] = pixels[i] == floorColor ? 1 : 0;
         }
         else
         {
@@ -539,7 +559,10 @@ public static class ProfileLibrary
         int? genH,
         bool? periodicInput = null,
         bool? periodicOutput = null,
-        int? groundColor = null)
+        int? groundColor = null,
+        int? bgColor = null,
+        int? floorColor = null,
+        int? wallColor = null)
     {
         ProfileTargetConfig baseCfg;
         if (File.Exists(profileArg))
@@ -642,10 +665,10 @@ public static class ProfileLibrary
                 "dungeon" => new ProfileTargetConfig
                 {
                     Name = "dungeon",
-                    Description = "Wall-rim dungeon / roguelike carver (0=rock, 1=walkable floor, 2=wall rim): connected rooms & corridors, crisp 1-tile walls, 0% contradictions.",
+                    Description = "Wall-rim dungeon / roguelike carver (background rock, walkable floor, wall rim; floor and wall found from the picture): connected rooms & corridors, crisp 1-tile walls, 0% contradictions.",
                     Mode = "open",
                     Symmetry = 8,
-                    FloorColor = 1,
+                    WallRim = true,
                     AutoCropBorder = true,
                     KeepSolidBorder = true,
                     GenWidth = 48,
@@ -705,7 +728,7 @@ public static class ProfileLibrary
                         ["edit_penalty"] = -6.0
                     }
                 },
-                _ => throw new ArgumentException($"Unknown profile '{profileArg}'. Use repair | clusters | network | warren | path/to/custom.json")
+                _ => throw new ArgumentException($"Unknown profile '{profileArg}'. Use repair | clusters | network | dungeon | warren | path/to/custom.json")
             };
         }
 
@@ -717,6 +740,9 @@ public static class ProfileLibrary
             PeriodicInput = periodicInput ?? baseCfg.PeriodicInput,
             PeriodicOutput = periodicOutput ?? baseCfg.PeriodicOutput,
             GroundColor = groundColor ?? baseCfg.GroundColor,
+            BgColor = bgColor ?? baseCfg.BgColor,
+            FloorColor = floorColor ?? baseCfg.FloorColor,
+            WallColor = wallColor ?? baseCfg.WallColor,
             GenWidth = genW ?? baseCfg.GenWidth,
             GenHeight = genH ?? baseCfg.GenHeight
         };

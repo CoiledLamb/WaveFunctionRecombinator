@@ -23,6 +23,9 @@ if (mode is "help" or "--help" or "-h")
       --periodic-input <true|false>   Wrap sample PNG edges when extracting 3x3 patches
       --periodic-output <true|false>  Wrap generated map edges (for seamless tileable outputs)
       --ground <color_index>          Pin bottom row to color index (side-view platformers/facades)
+      --bg-color <color_index>        Background color (default: the most common border color)
+      --floor-color <color_index>     Walkable floor for wall-rim scoring (default: found from the picture; turns on dungeon scoring)
+      --wall-color <color_index>      Wall rim color (default: the color that rims the floor)
       --lock-mask <mask.png>          Protect bright pixels in mask.png from being edited
       --max-diffs <N>                 Maximum pixels WFR is allowed to edit
       --min-size <N> --max-size <N>   Target cluster / room tile area range
@@ -67,6 +70,9 @@ int? maxDiffs = GetArg(args, "--max-diffs") is { } md ? int.Parse(md) : null;
 bool? perInOverride = GetArg(args, "--periodic-input") is { } pi ? bool.Parse(pi) : null;
 bool? perOutOverride = GetArg(args, "--periodic-output") is { } po ? bool.Parse(po) : null;
 int? groundOverride = GetArg(args, "--ground") is { } gc ? int.Parse(gc) : null;
+int? bgColorOverride = GetArg(args, "--bg-color") is { } bgc ? int.Parse(bgc) : null;
+int? floorColorOverride = GetArg(args, "--floor-color") is { } fc ? int.Parse(fc) : null;
+int? wallColorOverride = GetArg(args, "--wall-color") is { } wc ? int.Parse(wc) : null;
 int rollouts = int.Parse(GetArg(args, "--rollouts") ?? "10");
 int confirmRolls = int.Parse(GetArg(args, "--confirm") ?? "20");
 int auditRolls = int.Parse(GetArg(args, "--audit") ?? "100");
@@ -397,10 +403,11 @@ if (mode == "recombine-canyon")
 (ProfileTargetConfig Profile, IndexedBitmap Bmp, bool[]? LockMask, CanyonMask[]? Canyons) PrepareCompile(string what)
 {
     if (inputPath is null)
-        throw new ArgumentException($"{what} requires --input <sample.png|.txt|.rpm> [--profile repair|clusters|network|warren|custom.json]");
+        throw new ArgumentException($"{what} requires --input <sample.png|.txt|.rpm> [--profile repair|clusters|network|dungeon|warren|custom.json]");
 
     bool noCrop = args.Any(a => a.Equals("--no-crop", StringComparison.OrdinalIgnoreCase));
-    var profile = ProfileLibrary.Resolve(profileArg, minRoom, maxRoom, symOverride, genW, genH, perInOverride, perOutOverride, groundOverride);
+    var profile = ProfileLibrary.Resolve(profileArg, minRoom, maxRoom, symOverride, genW, genH, perInOverride, perOutOverride, groundOverride,
+        bgColor: bgColorOverride, floorColor: floorColorOverride, wallColor: wallColorOverride);
     if (noCrop) profile = profile with { AutoCropBorder = false };
 
     IndexedBitmap bmp = inputPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
@@ -457,7 +464,7 @@ if (mode == "compile")
     var best = elites.OrderByDescending(e => e.Eval.Fitness).FirstOrDefault();
     string bmpOutDir = Path.Combine(outDir, "compiled", $"{res.Original.Name}_{profile.Name}");
     Directory.CreateDirectory(bmpOutDir);
-    PngDecoder.SaveIndexedPng(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, Path.Combine(bmpOutDir, "original.png"));
+    PngDecoder.SaveIndexedPng(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, Path.Combine(bmpOutDir, "original.png"), res.Original.BackgroundColorIndex);
 
     if (best is null) Console.WriteLine("  No elite: no candidate ever passed.");
     if (best is not null)
@@ -467,7 +474,7 @@ if (mode == "compile")
         if (curve.Length > 0)
             Console.WriteLine("  Size curve: " + string.Join(" | ", curve.Select(p => $"{p.Width}x{p.Height} {PassStats.Format(p.Pass)}{(p.Clamped ? " (clamped)" : "")}")));
         string solvedPng = Path.Combine(bmpOutDir, "solved_best.png");
-        PngDecoder.SaveIndexedPng(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, solvedPng);
+        PngDecoder.SaveIndexedPng(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, solvedPng, res.Original.BackgroundColorIndex);
         Console.WriteLine($"  Saved exact-palette PNG: {solvedPng}");
 
         // Render 2x2 Before/After + causal new-pattern-highlighted preview card!
@@ -503,12 +510,12 @@ if (mode == "compile")
 
             // Compute mask of which cells in the After collapse use a 3x3 pattern invented by WFR's edits
             byte[] afterPixels = best.Eval.SamplePixels[0];
-            var newPatMask = WfrCompiler.ComputeNovelPatternMask(afterPixels, best.Eval.SampleWidth, best.Eval.SampleHeight, origPatternSet);
+            var newPatMask = WfrCompiler.ComputeNovelPatternMask(afterPixels, best.Eval.SampleWidth, best.Eval.SampleHeight, origPatternSet, profile.PeriodicOutput);
 
-            var pOrig = RenderIndexedCanvas(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, 18, null, null, res.LockMask);
-            var pBefore = RenderIndexedCanvas(beforePixels, best.Eval.SampleWidth, best.Eval.SampleHeight, res.Original.Palette, 10, null, null, null);
-            var pSolved = RenderIndexedCanvas(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, 18, res.Original.Pixels, null, res.LockMask);
-            var pAfter = RenderIndexedCanvas(afterPixels, best.Eval.SampleWidth, best.Eval.SampleHeight, res.Original.Palette, 10, null, newPatMask, null);
+            var pOrig = RenderIndexedCanvas(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, 18, null, null, res.LockMask, res.Original.BackgroundColorIndex);
+            var pBefore = RenderIndexedCanvas(beforePixels, best.Eval.SampleWidth, best.Eval.SampleHeight, res.Original.Palette, 10, null, null, null, res.Original.BackgroundColorIndex);
+            var pSolved = RenderIndexedCanvas(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, 18, res.Original.Pixels, null, res.LockMask, res.Original.BackgroundColorIndex);
+            var pAfter = RenderIndexedCanvas(afterPixels, best.Eval.SampleWidth, best.Eval.SampleHeight, res.Original.Palette, 10, null, newPatMask, null, res.Original.BackgroundColorIndex);
 
             var sheet = ComposeBeforeAfterCard(pOrig, pBefore, pSolved, pAfter, padding: 18);
             string prevPath = Path.Combine(bmpOutDir, "preview.png");
@@ -531,9 +538,9 @@ static string PassText(WfrEval ev)
     return ev.Audited ? txt : txt + " provisional";
 }
 
-static PngRenderer.PixelCanvas RenderIndexedCanvas(byte[] pixels, int w, int h, PngRenderer.Rgba[] palette, int scale, byte[]? diffAgainst, bool[]? highlightMask, bool[]? lockMask)
+static PngRenderer.PixelCanvas RenderIndexedCanvas(byte[] pixels, int w, int h, PngRenderer.Rgba[] palette, int scale, byte[]? diffAgainst, bool[]? highlightMask, bool[]? lockMask, byte bgColor = 0)
 {
-    var c = new PngRenderer.PixelCanvas(w * scale, h * scale, palette[0]);
+    var c = new PngRenderer.PixelCanvas(w * scale, h * scale, palette[bgColor < palette.Length ? bgColor : 0]);
     var diffCol = new PngRenderer.Rgba(255, 72, 36);
     var lockCol = new PngRenderer.Rgba(78, 205, 196);
     for (int y = 0; y < h; y++)
