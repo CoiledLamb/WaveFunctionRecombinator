@@ -1429,15 +1429,17 @@ public static class WfrWebServer
   .brush-bar { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
   .brush-bar button { padding: 3px 9px; font-size: 0.72rem; }
   .seg { display: inline-flex; }
+  .seg button { border-radius: 0; }
+  .seg button + button { border-left-width: 0; }
   .seg button:first-child { border-radius: 6px 0 0 6px; }
-  .seg button:last-child { border-radius: 0 6px 6px 0; border-left-width: 0; }
+  .seg button:last-child { border-radius: 0 6px 6px 0; }
   .swatches { display: flex; flex-wrap: wrap; gap: 4px; }
   button.swatch, button.swatch:hover:not(:disabled) {
     width: 18px; height: 18px; padding: 0; border-radius: 4px;
     background: var(--sw); background-size: 8px 8px; border: 1px solid rgba(234, 225, 202, 0.24);
   }
   button.swatch.is-on { outline: 2px solid var(--seafoam); outline-offset: 1px; }
-  .brush-bar .icon-btn { padding: 3px 5px; line-height: 1; }
+  .brush-bar .icon-btn { padding: 3px 6px; line-height: 1; }
   .res-grid { display: grid; grid-template-columns: 332px 1fr; gap: 18px; align-items: start; }
   @media (max-width: 1220px) { .res-grid { grid-template-columns: 1fr; } }
   .heatmap {
@@ -1656,9 +1658,11 @@ public static class WfrWebServer
       </div>
       <div class="brush-bar">
         <div class="seg" role="group" aria-label="Brush mode">
-          <button id="btnModeLock" type="button" title="click or drag to lock pixels">lock</button>
-          <button id="btnModePaint" type="button" title="paint with the picked color (alt-click picks a color)">paint</button>
+          <button id="btnModeLock" type="button" class="icon-btn" title="lock: click or drag to lock pixels" aria-label="Lock pixels"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
+          <button id="btnModePaint" type="button" class="icon-btn" title="paint: alt-click picks a color" aria-label="Paint pixels"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M18.4 2.6a2 2 0 0 1 2.9 2.9L12 14.8 9.2 12z"/><path d="M9.2 12c-2.6 0-4.2 1.6-4.2 4.2 0 1.6-.8 2.8-2.4 3.4 1.2 1 2.7 1.4 4.2 1.4 3 0 5.2-2.2 5.2-5"/></svg></button>
+          <button id="btnModeSelect" type="button" class="icon-btn" title="select: drag a box, drag inside to move, del clears, ctrl+c / ctrl+v, L locks, a swatch fills" aria-label="Select pixels"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block" stroke-dasharray="3 2.6"><rect x="4" y="4" width="16" height="16" rx="1"/></svg></button>
         </div>
+        <button id="btnBrushSize" type="button" class="icon-btn" title="brush size 1 ([ and ])" aria-label="Brush size 1"></button>
         <div class="swatches" id="swatches" role="group" aria-label="Paint color"></div>
         <div style="display:flex;gap:4px;margin-left:auto">
           <button id="btnUndo" type="button" class="icon-btn" disabled title="undo (ctrl+z)" aria-label="Undo"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
@@ -1836,6 +1840,10 @@ let paintVal = true;
 let brushMode = 'lock';   // 'lock' paints the lock mask, 'paint' paints pixels
 let brushColor = 1;
 let lastBrushIdx = -1;
+let brushSize = 1;        // square brush, 1..3 cells across
+let sel = null;           // select tool box { x0, y0, x1, y1 } (inclusive cell coords)
+let selDrag = null;       // drag in progress: new box, or moving the boxed pixels
+let clipboard = null;     // { w, h, pixels } from ctrl+c / ctrl+x
 // Undo history: whole-editor snapshots (a 128x128 sample is 16k ints, so copies are cheap).
 let undoStack = [], redoStack = [];
 let strokeSnap = null;    // state before the current stroke, pushed on its first real change
@@ -1918,6 +1926,7 @@ function loadBitmapIntoEditor(b) {
   b = currentBmp;
   lockMask = new Array(b.width * b.height).fill(false);
   undoStack = []; redoStack = [];
+  sel = null;
   brushColor = b.palette.findIndex((_, i) => i !== (b.bgColor ?? 0));
   junctions = null;
   setColorOptions(b.palette, true);
@@ -1997,6 +2006,18 @@ function drawLockEditor() {
     for (const [i, round] of junctions.dead) dot(i, px * 0.2, red, round > 1);
     for (const i of seamShown) dot(i, px * 0.11, 'rgba(234,225,202,0.75)', false);
   }
+  const sr = selRect();
+  if (sr && sr.x + sr.w <= currentBmp.width && sr.y + sr.h <= currentBmp.height) {
+    ctx.save();
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = 'rgba(2,6,8,0.9)';
+    ctx.strokeRect(sr.x * px + 1, sr.y * px + 1, sr.w * px - 2, sr.h * px - 2);
+    ctx.lineDashOffset = 3.5;
+    ctx.strokeStyle = '#eae1ca';
+    ctx.strokeRect(sr.x * px + 1, sr.y * px + 1, sr.w * px - 2, sr.h * px - 2);
+    ctx.restore();
+  }
   const locked = lockMask.filter(Boolean).length;
   const bits = [`${currentBmp.name} (${currentBmp.width}×${currentBmp.height})`];
   const painted = editDiff().length;
@@ -2042,31 +2063,118 @@ function renderSwatches() {
   currentBmp.palette.forEach((c, i) => {
     const sw = document.createElement('button');
     sw.type = 'button';
-    sw.className = 'swatch' + (brushMode === 'paint' && i === brushColor ? ' is-on' : '');
+    sw.className = 'swatch' + (brushMode !== 'lock' && i === brushColor ? ' is-on' : '');
     const clear = c.length > 3 && c[3] < 128;
     sw.style.setProperty('--sw', clear
       ? 'conic-gradient(var(--deep-navy) 25%, var(--bg) 0 50%, var(--deep-navy) 0 75%, var(--bg) 0)'
       : `rgb(${dp[i][0]},${dp[i][1]},${dp[i][2]})`);
     sw.title = colorLabel(c, i);
     sw.setAttribute('aria-label', 'paint with ' + colorLabel(c, i));
-    sw.setAttribute('aria-pressed', brushMode === 'paint' && i === brushColor ? 'true' : 'false');
-    sw.onclick = () => { brushColor = i; setBrushMode('paint'); };
+    sw.setAttribute('aria-pressed', brushMode !== 'lock' && i === brushColor ? 'true' : 'false');
+    sw.onclick = () => {
+      brushColor = i;
+      if (brushMode === 'select' && sel) { fillSelection(i); renderSwatches(); }
+      else setBrushMode('paint');
+    };
     box.appendChild(sw);
   });
 }
 
 function setBrushMode(mode) {
   brushMode = mode;
-  for (const [id, m] of [['btnModeLock', 'lock'], ['btnModePaint', 'paint']]) {
+  for (const [id, m] of [['btnModeLock', 'lock'], ['btnModePaint', 'paint'], ['btnModeSelect', 'select']]) {
     const b = document.getElementById(id);
     b.classList.toggle('active-toggle', m === mode);
     b.setAttribute('aria-pressed', m === mode ? 'true' : 'false');
   }
-  document.getElementById('lockCanvas').title = mode === 'paint' ? 'paint (alt-click picks a color)' : 'click or drag to lock pixels';
+  if (mode !== 'select' && sel) { sel = null; drawLockEditor(); }
+  document.getElementById('btnBrushSize').disabled = mode === 'select';
   renderSwatches();
 }
 document.getElementById('btnModeLock').onclick = () => setBrushMode('lock');
 document.getElementById('btnModePaint').onclick = () => setBrushMode('paint');
+document.getElementById('btnModeSelect').onclick = () => setBrushMode('select');
+
+function setBrushSize(n) {
+  brushSize = Math.max(1, Math.min(3, n));
+  const b = document.getElementById('btnBrushSize');
+  const side = 4 + brushSize * 4, o = (24 - side) / 2;
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" style="display:block"><rect x="${o}" y="${o}" width="${side}" height="${side}" rx="1.2" fill="currentColor"/></svg>`;
+  b.title = `brush size ${brushSize} ([ and ])`;
+  b.setAttribute('aria-label', `Brush size ${brushSize}`);
+}
+document.getElementById('btnBrushSize').onclick = () => setBrushSize(brushSize % 3 + 1);
+setBrushSize(1);
+
+// ---- select tool ----------------------------------------------------------------------------------
+function selRect() {
+  return sel && { x: Math.min(sel.x0, sel.x1), y: Math.min(sel.y0, sel.y1), w: Math.abs(sel.x1 - sel.x0) + 1, h: Math.abs(sel.y1 - sel.y0) + 1 };
+}
+function editSelection(fn) {   // one undo step for a whole-box edit; fn returns true if it changed anything
+  const snap = editorSnapshot();
+  if (!fn(selRect())) return;
+  pushUndo(snap);
+  drawLockEditor();
+  scheduleJunctionCheck();
+}
+function fillSelection(color) {
+  editSelection(r => {
+    let changed = false;
+    for (let y = r.y; y < r.y + r.h; y++)
+      for (let x = r.x; x < r.x + r.w; x++) {
+        const i = y * currentBmp.width + x;
+        if (currentBmp.pixels[i] !== color) { currentBmp.pixels[i] = color; changed = true; }
+      }
+    return changed;
+  });
+}
+function copySelection() {
+  const r = selRect(), w = currentBmp.width, px = [];
+  for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) px.push(currentBmp.pixels[y * w + x]);
+  clipboard = { w: r.w, h: r.h, pixels: px };
+}
+// Pastes at the box's top-left corner (click a cell to choose where), clipped to the canvas.
+function pasteClipboard() {
+  if (!clipboard || clipboard.pixels.some(v => v >= currentBmp.palette.length)) return;
+  const r = sel ? selRect() : { x: 0, y: 0 };
+  const W = currentBmp.width, H = currentBmp.height;
+  sel = { x0: r.x, y0: r.y, x1: Math.min(W, r.x + clipboard.w) - 1, y1: Math.min(H, r.y + clipboard.h) - 1 };
+  editSelection(() => {
+    let changed = false;
+    for (let y = 0; y < clipboard.h && r.y + y < H; y++)
+      for (let x = 0; x < clipboard.w && r.x + x < W; x++) {
+        const i = (r.y + y) * W + r.x + x, v = clipboard.pixels[y * clipboard.w + x];
+        if (currentBmp.pixels[i] !== v) { currentBmp.pixels[i] = v; changed = true; }
+      }
+    return changed;
+  });
+  drawLockEditor();
+}
+// L: lock the box, or unlock it when it's already all locked.
+function toggleLockSelection() {
+  editSelection(r => {
+    let all = true;
+    for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) all = all && lockMask[y * currentBmp.width + x];
+    for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) lockMask[y * currentBmp.width + x] = !all;
+    return true;
+  });
+}
+// Moving: the boxed pixels float with the mouse over the picture as it was when the drag began; the
+// spot they left becomes background.
+function moveSelectionPreview(dx, dy) {
+  const d = selDrag, W = currentBmp.width, H = currentBmp.height, r = d.rect, bg = currentBmp.bgColor ?? 0;
+  const px = d.base.pixels.slice();
+  for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) px[y * W + x] = bg;
+  for (let y = 0; y < r.h; y++)
+    for (let x = 0; x < r.w; x++) {
+      const tx = r.x + x + dx, ty = r.y + y + dy;
+      if (tx >= 0 && ty >= 0 && tx < W && ty < H) px[ty * W + tx] = d.base.pixels[(r.y + y) * W + r.x + x];
+    }
+  currentBmp.pixels = px;
+  const x0 = Math.max(0, r.x + dx), y0 = Math.max(0, r.y + dy);
+  const x1 = Math.min(W - 1, r.x + dx + r.w - 1), y1 = Math.min(H - 1, r.y + dy + r.h - 1);
+  sel = x0 <= x1 && y0 <= y1 ? { x0, y0, x1, y1 } : null;
+}
 
 // ---- undo / redo --------------------------------------------------------------------------------
 function editorSnapshot() {
@@ -2074,6 +2182,7 @@ function editorSnapshot() {
 }
 function restoreSnapshot(s) {
   const paletteChanged = s.bmp.palette !== currentBmp.palette;
+  if (s.bmp !== currentBmp) sel = null;
   currentBmp = s.bmp;
   currentBmp.pixels = s.pixels;
   lockMask = s.lock;
@@ -2110,12 +2219,24 @@ function syncUndoButtons() {
 document.getElementById('btnUndo').onclick = undo;
 document.getElementById('btnRedo').onclick = redo;
 document.addEventListener('keydown', e => {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
   const t = e.target;
-  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-  const k = e.key.toLowerCase();
-  if (k === 'z' && !e.shiftKey) { if (undo()) e.preventDefault(); }
-  else if (k === 'y' || (k === 'z' && e.shiftKey)) { if (redo()) e.preventDefault(); }
+  if (!currentBmp || e.altKey || (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable))) return;
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod && k === 'z' && !e.shiftKey) { if (undo()) e.preventDefault(); return; }
+  if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { if (redo()) e.preventDefault(); return; }
+  if (!mod && (k === '[' || k === ']')) { setBrushSize(brushSize + (k === ']' ? 1 : -1)); e.preventDefault(); return; }
+  if (brushMode !== 'select' || selDrag) return;
+  const W = currentBmp.width, H = currentBmp.height;
+  if (mod && k === 'a') { sel = { x0: 0, y0: 0, x1: W - 1, y1: H - 1 }; drawLockEditor(); e.preventDefault(); return; }
+  if (mod && k === 'v' && clipboard) { pasteClipboard(); e.preventDefault(); return; }
+  if (!sel) return;
+  if (mod && (k === 'c' || k === 'x')) {
+    copySelection();
+    if (k === 'x') fillSelection(currentBmp.bgColor ?? 0);
+    e.preventDefault();
+  } else if (!mod && (k === 'delete' || k === 'backspace')) { fillSelection(currentBmp.bgColor ?? 0); e.preventDefault(); }
+  else if (!mod && k === 'l') { toggleLockSelection(); e.preventDefault(); }
+  else if (!mod && k === 'escape') { sel = null; drawLockEditor(); e.preventDefault(); }
 });
 
 // ---- live 3x3 junction check ----------------------------------------------------------------------
@@ -2163,6 +2284,15 @@ function canvasPixelFromEvent(e) {
 // Applies the brush to one cell. The stroke's undo snapshot is pushed on its first real change, so a
 // click that changes nothing leaves no empty step behind.
 function brushAt(i) {
+  if (brushSize === 1) return brushCell(i);
+  const w = currentBmp.width, h = currentBmp.height, cx = i % w, cy = Math.floor(i / w), lo = -Math.floor((brushSize - 1) / 2);
+  let changed = false;
+  for (let y = cy + lo; y < cy + lo + brushSize; y++)
+    for (let x = cx + lo; x < cx + lo + brushSize; x++)
+      if (x >= 0 && y >= 0 && x < w && y < h) changed = brushCell(y * w + x) || changed;
+  return changed;
+}
+function brushCell(i) {
   if (brushMode === 'paint') {
     if (currentBmp.pixels[i] === brushColor) return false;
     if (strokeSnap) { pushUndo(strokeSnap); strokeSnap = null; }
@@ -2196,10 +2326,18 @@ function afterBrush() {
 }
 
 const lockCanvas = document.getElementById('lockCanvas');
+function cellXY(i) { return [i % currentBmp.width, Math.floor(i / currentBmp.width)]; }
+function insideSel(x, y) { const r = selRect(); return r && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
 lockCanvas.onmousedown = e => {
   const i = canvasPixelFromEvent(e);
   if (i < 0 || e.button !== 0) return;
   e.preventDefault();
+  if (brushMode === 'select') {
+    const [x, y] = cellXY(i);
+    if (insideSel(x, y) && !e.shiftKey) selDrag = { move: true, sx: x, sy: y, rect: selRect(), base: editorSnapshot(), moved: false };
+    else { sel = { x0: x, y0: y, x1: x, y1: y }; selDrag = { move: false }; drawLockEditor(); }
+    return;
+  }
   if (brushMode === 'paint' && e.altKey) {   // eyedropper
     brushColor = currentBmp.pixels[i];
     renderSwatches();
@@ -2212,6 +2350,20 @@ lockCanvas.onmousedown = e => {
   if (brushAt(i)) afterBrush();
 };
 lockCanvas.onmousemove = e => {
+  if (brushMode === 'select') {
+    const i = canvasPixelFromEvent(e);
+    if (i < 0) return;
+    const [x, y] = cellXY(i);
+    if (!selDrag) { lockCanvas.style.cursor = insideSel(x, y) ? 'move' : ''; return; }
+    if (selDrag.move) {
+      const dx = x - selDrag.sx, dy = y - selDrag.sy;
+      if (!dx && !dy && !selDrag.moved) return;
+      selDrag.moved = true;
+      moveSelectionPreview(dx, dy);
+    } else { sel.x1 = x; sel.y1 = y; }
+    drawLockEditor();
+    return;
+  }
   if (!painting) return;
   const i = canvasPixelFromEvent(e);
   if (i < 0) return;
@@ -2219,7 +2371,15 @@ lockCanvas.onmousemove = e => {
   lastBrushIdx = i;
   if (changed) afterBrush();
 };
-window.onmouseup = () => { painting = false; strokeSnap = null; lastBrushIdx = -1; };
+window.onmouseup = () => {
+  if (selDrag && selDrag.move && selDrag.moved) {
+    const changed = selDrag.base.pixels.some((v, k) => v !== currentBmp.pixels[k]);
+    if (changed) pushUndo(selDrag.base);
+    scheduleJunctionCheck();
+  }
+  selDrag = null;
+  painting = false; strokeSnap = null; lastBrushIdx = -1;
+};
 document.getElementById('btnClearLock').onclick = () => {
   if (!currentBmp || !lockMask.some(Boolean)) return;
   pushUndo(editorSnapshot());
@@ -3102,6 +3262,7 @@ document.getElementById('btnPromote').onclick = () => {
     palette: D.palette, bgColor: D.bgColor ?? currentBmp.bgColor
   };
   if (!sameSize) lockMask = new Array(D.bw * D.bh).fill(false);
+  sel = null;
   if (paletteChanged) setColorOptions(currentBmp.palette, false);
   if (brushColor >= currentBmp.palette.length) brushColor = 0;
   renderSwatches();
