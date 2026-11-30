@@ -48,3 +48,9 @@ jobs:
           dotnet run --project WfrQud.csproj -c Release --no-build --
           compile --input inputs/road_web_2color.png --profile network
           --iters2 64 --rollouts 4 --confirm 0 --audit 0
+
+      # export a model, then load and solve it with the standalone js reader (examples/js)
+      - name: Export + js reader check
+        run: |
+          dotnet run --project WfrQud.csproj -c Release --no-build -- export --input inputs/road_web_2color.png --profile network --out output/export-check
+          node examples/js/check.mjs output/export-check

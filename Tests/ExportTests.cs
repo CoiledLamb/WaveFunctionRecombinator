@@ -178,14 +178,14 @@ public static class ExportTests
 
             var zip = new ZipArchive(new MemoryStream(EngineExport.ToZip(bundle)));
             var names = zip.Entries.Select(e => e.FullName).OrderBy(s => s, StringComparer.Ordinal).ToArray();
-            Check(names.SequenceEqual(new[] { "my_map__v2.wfr.json", "samples.xml", "samples/my_map__v2.png" }), "zip entries: " + string.Join(", ", names));
+            Check(names.SequenceEqual(new[] { "my_map__v2.samples.xml", "my_map__v2.wfr.json", "samples/my_map__v2.png" }), "zip entries: " + string.Join(", ", names));
 
-            string xml = new StreamReader(zip.GetEntry("samples.xml")!.Open(), Encoding.UTF8).ReadToEnd();
+            string xml = new StreamReader(zip.GetEntry("my_map__v2.samples.xml")!.Open(), Encoding.UTF8).ReadToEnd();
             var el = XDocument.Parse(xml).Root!.Element("overlapping")!;
             Check((string?)el.Attribute("name") == "my_map__v2" && (string?)el.Attribute("N") == "3" && (string?)el.Attribute("symmetry") == "4", "xml name/N/symmetry");
             Check((string?)el.Attribute("periodicInput") == "True" && (string?)el.Attribute("periodic") == "False", "xml periodic flags");
             Check((string?)el.Attribute("width") == "40" && (string?)el.Attribute("height") == "30", "xml size");
-            Check(xml.Contains("symmetry 4") && xml.Contains("border pins"), "xml warns about symmetry 4 and border pins");
+            Check(xml.Contains("symmetry 4") && xml.Contains("ground=\"True\"") && !xml.Contains("closed-border"), "xml warns about symmetry 4 and the ground pin only");
 
             using var png = new MemoryStream();
             zip.GetEntry("samples/my_map__v2.png")!.Open().CopyTo(png);
@@ -200,6 +200,13 @@ public static class ExportTests
 
             var model = OverlappingModel3x3.FromModelJson(bundle.ModelJson, out var info);
             Check(model.PatternCount == bundle.PatternCount && info.Name == "my_map__v2" && info.Palette!.Length == b.Palette.Length, "json in the bundle loads");
+
+            Check(!bundle.SizeClamped, "40x30 is in range");
+            var big = EngineExport.Build(new EngineExport.Request("big", b.Pixels, b.Width, b.Height, b.Palette, b.BackgroundColorIndex,
+                3, 8, true, false, 2000, 2, -1));
+            Check(big.SizeClamped && big.SamplesXml.Contains("width=\"512\"") && big.SamplesXml.Contains("height=\"4\""), "out-of-range size is clamped to 4..512");
+            _ = OverlappingModel3x3.FromModelJson(big.ModelJson, out var bi);
+            Check(bi.Output!.Width == 512 && bi.Output.Height == 4, "json carries the clamped size");
 
             var plain = EngineExport.GuminSamplesXml("x", new EngineExport.Request("x", b.Pixels, b.Width, b.Height, b.Palette, 0, 2, 8, false, true, 48, 48));
             Check(!plain.Contains("<!--"), "no warnings when nothing differs from gumin");

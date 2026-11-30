@@ -28,12 +28,16 @@ public static class EngineExport
         int SkyColor = -1,
         bool ClosedBorder = false);
 
-    /// <summary>The files of one export, by file name.</summary>
-    public sealed record Bundle(string BaseName, string ModelJson, string SamplesXml, byte[] SamplePng, int PatternCount)
+    /// <summary>Output sizes an export suggests are kept to this range, in Studio and the CLI alike.</summary>
+    public const int MinOutSize = 4, MaxOutSize = 512;
+
+    /// <summary>The files of one export, by file name. <see cref="SizeClamped"/> is set when the requested output size was out of range.</summary>
+    public sealed record Bundle(string BaseName, string ModelJson, string SamplesXml, byte[] SamplePng, int PatternCount, bool SizeClamped = false)
     {
         public string ModelFile => $"{BaseName}.wfr.json";
         public string SampleFile => $"{BaseName}.png";
-        public const string XmlFile = "samples.xml";
+        /// <summary>A snippet, not a whole samples.xml: unzipping it into Gumin's repo must not replace his sample list.</summary>
+        public string XmlFile => $"{BaseName}.samples.xml";
     }
 
     /// <summary>
@@ -58,6 +62,9 @@ public static class EngineExport
     {
         if (r.Symmetry is not (1 or 2 or 4 or 8)) throw new ArgumentException($"symmetry {r.Symmetry} (must be 1, 2, 4 or 8)");
         string name = SafeName(r.Name);
+        int outW = Math.Clamp(r.OutWidth, MinOutSize, MaxOutSize), outH = Math.Clamp(r.OutHeight, MinOutSize, MaxOutSize);
+        bool clamped = outW != r.OutWidth || outH != r.OutHeight;
+        r = r with { OutWidth = outW, OutHeight = outH };
         var model = OverlappingModel3x3.Compile(r.Pixels, r.Width, r.Height, r.Palette.Length, r.BgColor,
             periodicInput: r.PeriodicInput, symmetry: r.Symmetry, requireSolidBg: false, patternSize: r.PatternSize)
             ?? throw new InvalidOperationException($"no model: the sample has no patterns or more than {OverlappingModel3x3.MaxPatterns}");
@@ -71,11 +78,12 @@ public static class EngineExport
             for (int x = 0; x < r.Width; x++)
                 canvas.SetPixel(x, y, r.Palette[r.Pixels[y * r.Width + x]]);
 
-        return new Bundle(name, model.ToModelJson(info), GuminSamplesXml(name, r), canvas.ToPngBytes(), model.PatternCount);
+        return new Bundle(name, model.ToModelJson(info), GuminSamplesXml(name, r), canvas.ToPngBytes(), model.PatternCount, clamped);
     }
 
     /// <summary>
-    /// A samples.xml with one <c>&lt;overlapping&gt;</c> line for Gumin's runner (it reads <c>samples/{name}.png</c>).
+    /// A samples.xml snippet: one <c>&lt;overlapping&gt;</c> line to paste into Gumin's samples.xml (his runner reads
+    /// <c>samples/{name}.png</c>).
     /// Gumin takes the first <c>symmetry</c> of: pattern, mirror, quarter turn, its mirror, half turn, ... so 1, 2 and 8
     /// give the same pattern set as WFR, but his 4 means {pattern, mirror, quarter turn, its mirror}, not WFR's four
     /// rotations. Border pins have no Gumin equivalent. Both cases get an XML comment instead of a silent mismatch.
@@ -87,8 +95,10 @@ public static class EngineExport
         sb.Append("<samples>\n");
         if (r.Symmetry == 4)
             sb.Append("  <!-- wfr symmetry 4 is the four rotations. gumin's symmetry=\"4\" is {pattern, mirror, quarter turn, its mirror}, so his pattern set will differ; the .wfr.json has the exact one. -->\n");
-        if (r.GroundColor >= 0 || r.SkyColor >= 0 || r.ClosedBorder)
-            sb.Append("  <!-- border pins (ground / sky / closed border) have no gumin setting and are left out. -->\n");
+        if (r.GroundColor >= 0)
+            sb.Append("  <!-- wfr's ground pin is left out. the nearest gumin setting is ground=\"True\", which pins whichever pattern his scan finds last to the bottom row and bans it elsewhere. that only acts like a ground row when the sample's last new pattern is ground, so add it by hand if yours is. -->\n");
+        if (r.SkyColor >= 0 || r.ClosedBorder)
+            sb.Append("  <!-- sky and closed-border pins have no gumin setting and are left out. -->\n");
         sb.Append("  <overlapping name=\"").Append(name)
           .Append("\" N=\"").Append(r.PatternSize)
           .Append("\" symmetry=\"").Append(r.Symmetry)
@@ -101,7 +111,7 @@ public static class EngineExport
         return sb.ToString();
     }
 
-    /// <summary>The bundle as a zip: <c>{name}.wfr.json</c>, <c>samples.xml</c> and <c>samples/{name}.png</c>.</summary>
+    /// <summary>The bundle as a zip: <c>{name}.wfr.json</c>, <c>{name}.samples.xml</c> and <c>samples/{name}.png</c>.</summary>
     public static byte[] ToZip(Bundle b)
     {
         using var ms = new MemoryStream();
@@ -114,7 +124,7 @@ public static class EngineExport
                 s.Write(data);
             }
             Add(b.ModelFile, Encoding.UTF8.GetBytes(b.ModelJson));
-            Add(Bundle.XmlFile, Encoding.UTF8.GetBytes(b.SamplesXml));
+            Add(b.XmlFile, Encoding.UTF8.GetBytes(b.SamplesXml));
             Add("samples/" + b.SampleFile, b.SamplePng);
         }
         return ms.ToArray();
@@ -125,7 +135,7 @@ public static class EngineExport
     {
         Directory.CreateDirectory(Path.Combine(dir, "samples"));
         File.WriteAllText(Path.Combine(dir, b.ModelFile), b.ModelJson);
-        File.WriteAllText(Path.Combine(dir, Bundle.XmlFile), b.SamplesXml);
+        File.WriteAllText(Path.Combine(dir, b.XmlFile), b.SamplesXml);
         File.WriteAllBytes(Path.Combine(dir, "samples", b.SampleFile), b.SamplePng);
     }
 }

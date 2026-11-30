@@ -41,7 +41,7 @@ if (mode is "help" or "--help" or "-h")
       --audit <N>                     Fresh rolls per elite after the search; pass rates print as a 95% range (default 100, 0 = skip)
 
       wfr export --input <sample.png> [--n 3] [--sym 8] [--periodic-input true] [--periodic-output false] [--gen-w W --gen-h H] [--out <dir>]
-          Write <name>.wfr.json (precompiled patterns, weights, CSR adjacency), a Gumin samples.xml
+          Write <name>.wfr.json (precompiled patterns, weights, CSR adjacency), a Gumin <name>.samples.xml snippet
           and samples/<name>.png, ready for game engines or Maxim Gumin's WaveFunctionCollapse.
 
       wfr truthcheck --input <sample> [compile options] [--truth 500]
@@ -489,7 +489,9 @@ if (mode == "export")
     string exportDir = GetArg(args, "--out") ?? Path.Combine(outDir, "export", bundle.BaseName);
     EngineExport.WriteTo(bundle, exportDir);
     Console.WriteLine($"Exported {bundle.PatternCount} patterns (N={profile.PatternSize}, symmetry {profile.Symmetry}) to {exportDir}");
-    Console.WriteLine($"  {bundle.ModelFile}, {EngineExport.Bundle.XmlFile}, samples/{bundle.SampleFile}");
+    Console.WriteLine($"  {bundle.ModelFile}, {bundle.XmlFile}, samples/{bundle.SampleFile}");
+    if (bundle.SizeClamped)
+        Console.WriteLine($"  note: --gen-w/--gen-h kept to {EngineExport.MinOutSize}..{EngineExport.MaxOutSize} in the export");
     return;
 }
 
