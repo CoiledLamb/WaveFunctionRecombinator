@@ -1421,7 +1421,7 @@ public static class WfrWebServer
           <input type="number" id="inIters" value="__DEFAULT_ITERS__" min="64" max="4000" step="64">
         </div>
         <div class="field">
-          <label for="inMaxDiffs">max pixel edits (0 = no limit)</label>
+          <label for="inMaxDiffs">max pixel edits (0=any)</label>
           <input type="number" id="inMaxDiffs" value="0" min="0" max="200">
         </div>
       </div>
