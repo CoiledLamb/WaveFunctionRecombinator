@@ -47,6 +47,18 @@ if (mode is "help" or "--help" or "-h")
     return;
 }
 
+if (mode == "rollout-bench")
+{
+    RolloutBench.Run(args.Length > 1 ? int.Parse(args[1]) : 5);
+    return;
+}
+
+if (mode == "deadcheck-bench")
+{
+    DeadPatternBench.Run(quick: args.Contains("--quick"));
+    return;
+}
+
 if (mode == "selftest")
 {
     int failedTests = SelfTest.Run(args.Length > 1 ? args[1] : null);
