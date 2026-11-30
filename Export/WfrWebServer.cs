@@ -185,6 +185,50 @@ public static class WfrWebServer
         public int[] CurrentMap { get; set; } = [];
     }
 
+    public sealed class JunctionCheckRequestDto
+    {
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public int[] Pixels { get; set; } = [];
+        public int ColorCount { get; set; } = 16;
+        public int Symmetry { get; set; } = 8;
+        public bool PeriodicInput { get; set; } = true;
+    }
+
+    /// <summary>
+    /// Static 3x3 junction check for the studio brush overlay. <c>Dead</c> are cell indices whose window
+    /// can't continue on some side (non-periodic input only), with <c>Round</c> the pruning round each died
+    /// in. <c>Seam</c> are cells whose window only exists because the sample wraps (periodic input only).
+    /// </summary>
+    public sealed record JunctionCheckResult(int[] Dead, int[] Round, int[] Seam, int Patterns);
+
+    /// <summary>Brush edits land here a few times a second; keep one workspace per pool thread.</summary>
+    [ThreadStatic] private static DeadPatternWorkspace? _junctionWs;
+
+    /// <summary>Caps the live check so a stray request can't tie up a thread (256x256 is ~7 ms).</summary>
+    private const int MaxJunctionCheckPixels = 256 * 256;
+
+    internal static JunctionCheckResult CheckJunctions(int[]? pixels, int width, int height, int colorCount, int symmetry, bool periodicInput)
+    {
+        if ((long)width * height > MaxJunctionCheckPixels)
+            throw new InvalidDataException($"Bitmap size {width}x{height} is too big for the live check.");
+        if (symmetry is not (1 or 2 or 4 or 8))
+            throw new InvalidDataException($"Symmetry {symmetry} is not 1, 2, 4 or 8.");
+        var px = ToValidatedBitmap(pixels, width, height, colorCount, 0, "pixels");
+        var rep = StaticDeadPatterns.Analyze(px, width, height, symmetry, periodicInput, _junctionWs ??= new DeadPatternWorkspace());
+        var dead = new List<int>();
+        var round = new List<int>();
+        var seam = new List<int>();
+        for (int i = 0; i < rep.CellPattern.Length; i++)
+        {
+            int p = rep.CellPattern[i];
+            if (p < 0) continue;
+            if (rep.DeadRound[p] != 0) { dead.Add(i); round.Add(rep.DeadRound[p]); }
+            else if (rep.SeamOnly[p]) seam.Add(i);
+        }
+        return new JunctionCheckResult([.. dead], [.. round], [.. seam], rep.Summary.PatternCount);
+    }
+
     public static void Run(int port = 5050, string? inputsDir = null, string? presetsDir = null, string? assetsDir = null, string? defaultHostpool = null, bool openBrowser = false)
     {
         HttpListener? listener = null;
@@ -328,6 +372,16 @@ public static class WfrWebServer
                     palette = PngRenderer.PaletteToJson(bmp.Palette),
                     bgColor = (int)bmp.BackgroundColorIndex
                 });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/junctions")
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                var req = JsonSerializer.Deserialize<JunctionCheckRequestDto>(reader.ReadToEnd(), JsonOpts)
+                    ?? throw new InvalidDataException("Invalid junction check request.");
+                var jr = CheckJunctions(req.Pixels, req.Width, req.Height, req.ColorCount, req.Symmetry, req.PeriodicInput);
+                WriteJson(ctx.Response, 200, new { dead = jr.Dead, round = jr.Round, seam = jr.Seam, patterns = jr.Patterns });
                 return;
             }
 
@@ -1369,6 +1423,18 @@ public static class WfrWebServer
 
   }
   .hint { font-family: var(--mono); font-size: 0.71rem; color: var(--muted); margin-top: 6px; }
+  .brush-bar { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .brush-bar button { padding: 3px 9px; font-size: 0.72rem; }
+  .seg { display: inline-flex; }
+  .seg button:first-child { border-radius: 6px 0 0 6px; }
+  .seg button:last-child { border-radius: 0 6px 6px 0; border-left-width: 0; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 4px; }
+  button.swatch, button.swatch:hover:not(:disabled) {
+    width: 18px; height: 18px; padding: 0; border-radius: 4px;
+    background: var(--sw); background-size: 8px 8px; border: 1px solid rgba(234, 225, 202, 0.24);
+  }
+  button.swatch.is-on { outline: 2px solid var(--seafoam); outline-offset: 1px; }
+  .brush-bar .icon-btn { padding: 3px 5px; line-height: 1; }
   .res-grid { display: grid; grid-template-columns: 332px 1fr; gap: 18px; align-items: start; }
   @media (max-width: 1220px) { .res-grid { grid-template-columns: 1fr; } }
   .heatmap {
@@ -1585,7 +1651,18 @@ public static class WfrWebServer
       <div style="margin-top:12px;text-align:center">
         <canvas id="lockCanvas"></canvas>
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:8px">
+      <div class="brush-bar">
+        <div class="seg" role="group" aria-label="Brush mode">
+          <button id="btnModeLock" type="button" title="click or drag to lock pixels">lock</button>
+          <button id="btnModePaint" type="button" title="paint with the picked color (alt-click picks a color)">paint</button>
+        </div>
+        <div class="swatches" id="swatches" role="group" aria-label="Paint color"></div>
+        <div style="display:flex;gap:4px;margin-left:auto">
+          <button id="btnUndo" type="button" class="icon-btn" disabled title="undo (ctrl+z)" aria-label="Undo"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+          <button id="btnRedo" type="button" class="icon-btn" disabled title="redo (ctrl+y)" aria-label="Redo"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px">
         <span class="hint" id="lockInfo">click or drag to lock pixels</span>
         <div style="display:flex;gap:5px;flex-shrink:0">
           <button id="btnSaveInput" class="save-btn" title="save sample (1:1 PNG)" aria-label="Save input sample PNG"></button>
@@ -1699,7 +1776,7 @@ public static class WfrWebServer
         <div class="pane-sub" id="metrics" aria-live="polite"></div>
         <div class="mini-pair">
           <div class="pane"><div class="pane-head"><div class="pane-title">original</div></div><canvas id="cOrigSmall"></canvas></div>
-          <div class="pane"><div class="pane-head"><div class="pane-title" id="selSmallTitle">solved</div><button id="btnDownload" class="save-btn" disabled title="save solved sample (1:1 PNG)" aria-label="Save solved sample PNG"></button></div><canvas id="cSelSmall"></canvas></div>
+          <div class="pane"><div class="pane-head"><div class="pane-title" id="selSmallTitle">solved</div><button id="btnPromote" class="save-btn" style="margin-left:auto" disabled title="use solved as input" aria-label="Use solved sample as input"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></button><button id="btnDownload" class="save-btn" disabled title="save solved sample (1:1 PNG)" aria-label="Save solved sample PNG"></button></div><canvas id="cSelSmall"></canvas></div>
         </div>
       </div>
 
@@ -1751,6 +1828,14 @@ let currentBmp = null;   // { name, width, height, pixels, palette, bgColor }
 let lockMask = [];
 let painting = false;
 let paintVal = true;
+let brushMode = 'lock';   // 'lock' paints the lock mask, 'paint' paints pixels
+let brushColor = 1;
+let lastBrushIdx = -1;
+// Undo history: whole-editor snapshots (a 128x128 sample is 16k ints, so copies are cheap).
+let undoStack = [], redoStack = [];
+let strokeSnap = null;    // state before the current stroke, pushed on its first real change
+// Last static 3x3 check of the editor: dead = Map(cell -> pruning round), seam = Set(cell).
+let junctions = null;
 let lastResult = null;
 let selCell = null;
 
@@ -1811,23 +1896,36 @@ function colorLabel(c, i) {
 }
 document.getElementById('selBg').addEventListener('change', e => { if (currentBmp) currentBmp.bgColor = Number(e.target.value); });
 
+// Fills the color-role selects for a palette. A fresh sample resets them; otherwise picks that still
+// name a color are kept.
+function setColorOptions(pal, reset) {
+  const colorOpts = pal.map((c, i) => `<option value="${i}">${colorLabel(c, i)}</option>`).join('');
+  for (const [id, first] of [['selGround', '<option value="-1">none</option>'], ['selBg', ''], ['selFloor', '<option value="-1">auto</option>'], ['selWall', '<option value="-1">auto</option>']]) {
+    const sel = document.getElementById(id), keep = sel.value;
+    sel.innerHTML = first + colorOpts;
+    if (!reset && Number(keep) < pal.length) sel.value = keep;
+  }
+}
+
 function loadBitmapIntoEditor(b) {
-  currentBmp = b;
+  // Copy the pixels: the brush edits in place, and example/snippet objects must stay as shipped.
+  currentBmp = { ...b, pixels: b.pixels.slice(), sourcePixels: b.pixels.slice() };
+  b = currentBmp;
   lockMask = new Array(b.width * b.height).fill(false);
+  undoStack = []; redoStack = [];
+  brushColor = b.palette.findIndex((_, i) => i !== (b.bgColor ?? 0));
+  junctions = null;
+  setColorOptions(b.palette, true);
   const selG = document.getElementById('selGround');
-  const colorOpts = b.palette.map((c, i) => `<option value="${i}">${colorLabel(c, i)}</option>`).join('');
-  selG.innerHTML = '<option value="-1">none</option>' + colorOpts;
-  const selBg = document.getElementById('selBg');
-  selBg.innerHTML = colorOpts;
-  selBg.value = String(b.bgColor ?? 0);
-  document.getElementById('selFloor').innerHTML = '<option value="-1">auto</option>' + colorOpts;
-  document.getElementById('selWall').innerHTML = '<option value="-1">auto</option>' + colorOpts;
+  document.getElementById('selBg').value = String(b.bgColor ?? 0);
   if (b.recommendedProfile) document.getElementById('selProfile').value = b.recommendedProfile;
   if (b.recommendedSym) document.getElementById('selSym').value = String(b.recommendedSym);
   if (b.recommendedGround !== undefined) selG.value = String(b.recommendedGround);
   if (b.recommendedPerIn !== undefined) document.getElementById('chkPerIn').checked = !!b.recommendedPerIn;
   toggleHostpool();
+  renderSwatches();
   drawLockEditor();
+  scheduleJunctionCheck();
   closeSnipDrawer();
 }
 
@@ -1847,7 +1945,7 @@ function clearResultsForRun() {
   const rt = document.getElementById('rerollTitle');
   rt.classList.remove('is-error');
   rt.textContent = 'rerolls';
-  for (const id of ['btnRerollSolved', 'btnRerollOrig', 'btnDownloadAfter', 'btnDownload', 'btnWatchCollapse', 'btnLivingMorph'])
+  for (const id of ['btnRerollSolved', 'btnRerollOrig', 'btnDownloadAfter', 'btnDownload', 'btnPromote', 'btnWatchCollapse', 'btnLivingMorph'])
     document.getElementById(id).disabled = true;
   document.getElementById('resGrid').classList.add('stale');
   rollPlaceholders();
@@ -1876,9 +1974,176 @@ function drawLockEditor() {
       }
     }
   }
+  // Static 3x3 check: a red dot is a window that can't continue on some side (solid: no neighbor at
+  // all, ring: only leads into one that can't). Periodic input is never dead; its only signal is
+  // windows that exist just because the edges wrap. Most samples have a whole frame of those (52 of
+  // 56 edge cells on archipelago), so a small ivory dot marks only the ones your painting touched.
+  const seamShown = seamTouchedByEdits();
+  if (junctions) {
+    const dot = (i, r, fill, ring) => {
+      const cx = (i % currentBmp.width + 0.5) * px, cy = (Math.floor(i / currentBmp.width) + 0.5) * px;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(2,6,8,0.85)';
+      if (ring) { ctx.lineWidth = 3; ctx.stroke(); ctx.lineWidth = 1.5; ctx.strokeStyle = fill; ctx.stroke(); }
+      else { ctx.fillStyle = fill; ctx.fill(); ctx.stroke(); }
+      ctx.lineWidth = 1;
+    };
+    const red = getComputedStyle(document.documentElement).getPropertyValue('--red').trim() || '#ff5a43';
+    for (const [i, round] of junctions.dead) dot(i, px * 0.2, red, round > 1);
+    for (const i of seamShown) dot(i, px * 0.11, 'rgba(234,225,202,0.75)', false);
+  }
   const locked = lockMask.filter(Boolean).length;
-  document.getElementById('lockInfo').textContent = `${currentBmp.name} (${currentBmp.width}×${currentBmp.height}), ${locked} locked px`;
+  const bits = [`${currentBmp.name} (${currentBmp.width}×${currentBmp.height})`];
+  const painted = editDiff().length;
+  if (painted) bits.push(`${painted} painted`);
+  if (locked || !painted) bits.push(`${locked} locked px`);
+  if (junctions && junctions.dead.size) bits.push(`${junctions.dead.size} dead`);
+  else if (seamShown.length) bits.push(`${seamShown.length} wrap-only`);
+  const info = document.getElementById('lockInfo');
+  info.textContent = bits.join(', ');
+  info.title = junctions && junctions.dead.size ? "red: a 3×3 here can't continue on some side, so solves stall on it"
+    : seamShown.length ? 'dots: a 3×3 you painted here only exists where the edges wrap around' : '';
 }
+
+// Wrap-only windows whose 3x3 covers a painted pixel (the window wraps, so neighbors wrap too).
+function seamTouchedByEdits() {
+  if (!junctions || !junctions.seam.size) return [];
+  const diff = editDiff();
+  if (!diff.length) return [];
+  const w = currentBmp.width, h = currentBmp.height, near = new Set();
+  for (const i of diff) {
+    const x = i % w, y = Math.floor(i / w);
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) near.add(((y + dy + h) % h) * w + (x + dx + w) % w);
+  }
+  return [...junctions.seam].filter(i => near.has(i));
+}
+
+// Pixels painted since this sample was loaded or promoted, as cell indices. With sourcePixels this is
+// the hand edit's diff against its input, the form a crossover parent needs (#4).
+function editDiff() {
+  const b = currentBmp;
+  if (!b || !b.sourcePixels || b.sourcePixels.length !== b.pixels.length) return [];
+  const out = [];
+  for (let i = 0; i < b.pixels.length; i++) if (b.pixels[i] !== b.sourcePixels[i]) out.push(i);
+  return out;
+}
+
+function renderSwatches() {
+  const box = document.getElementById('swatches');
+  box.innerHTML = '';
+  if (!currentBmp) return;
+  const dp = displayPalette(currentBmp.palette);
+  currentBmp.palette.forEach((c, i) => {
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'swatch' + (brushMode === 'paint' && i === brushColor ? ' is-on' : '');
+    const clear = c.length > 3 && c[3] < 128;
+    sw.style.setProperty('--sw', clear
+      ? 'conic-gradient(var(--deep-navy) 25%, var(--bg) 0 50%, var(--deep-navy) 0 75%, var(--bg) 0)'
+      : `rgb(${dp[i][0]},${dp[i][1]},${dp[i][2]})`);
+    sw.title = colorLabel(c, i);
+    sw.setAttribute('aria-label', 'paint with ' + colorLabel(c, i));
+    sw.setAttribute('aria-pressed', brushMode === 'paint' && i === brushColor ? 'true' : 'false');
+    sw.onclick = () => { brushColor = i; setBrushMode('paint'); };
+    box.appendChild(sw);
+  });
+}
+
+function setBrushMode(mode) {
+  brushMode = mode;
+  for (const [id, m] of [['btnModeLock', 'lock'], ['btnModePaint', 'paint']]) {
+    const b = document.getElementById(id);
+    b.classList.toggle('active-toggle', m === mode);
+    b.setAttribute('aria-pressed', m === mode ? 'true' : 'false');
+  }
+  document.getElementById('lockCanvas').title = mode === 'paint' ? 'paint (alt-click picks a color)' : 'click or drag to lock pixels';
+  renderSwatches();
+}
+document.getElementById('btnModeLock').onclick = () => setBrushMode('lock');
+document.getElementById('btnModePaint').onclick = () => setBrushMode('paint');
+
+// ---- undo / redo --------------------------------------------------------------------------------
+function editorSnapshot() {
+  return { bmp: currentBmp, pixels: currentBmp.pixels.slice(), lock: lockMask.slice() };
+}
+function restoreSnapshot(s) {
+  const paletteChanged = s.bmp.palette !== currentBmp.palette;
+  currentBmp = s.bmp;
+  currentBmp.pixels = s.pixels;
+  lockMask = s.lock;
+  if (paletteChanged) setColorOptions(currentBmp.palette);
+  if (brushColor >= currentBmp.palette.length) brushColor = 0;
+  renderSwatches();
+  drawLockEditor();
+  scheduleJunctionCheck();
+}
+function pushUndo(s) {
+  undoStack.push(s);
+  if (undoStack.length > 200) undoStack.shift();
+  redoStack = [];
+  syncUndoButtons();
+}
+function undo() {
+  if (!undoStack.length || !currentBmp) return false;
+  redoStack.push(editorSnapshot());
+  restoreSnapshot(undoStack.pop());
+  syncUndoButtons();
+  return true;
+}
+function redo() {
+  if (!redoStack.length || !currentBmp) return false;
+  undoStack.push(editorSnapshot());
+  restoreSnapshot(redoStack.pop());
+  syncUndoButtons();
+  return true;
+}
+function syncUndoButtons() {
+  document.getElementById('btnUndo').disabled = !undoStack.length;
+  document.getElementById('btnRedo').disabled = !redoStack.length;
+}
+document.getElementById('btnUndo').onclick = undo;
+document.getElementById('btnRedo').onclick = redo;
+document.addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  const k = e.key.toLowerCase();
+  if (k === 'z' && !e.shiftKey) { if (undo()) e.preventDefault(); }
+  else if (k === 'y' || (k === 'z' && e.shiftKey)) { if (redo()) e.preventDefault(); }
+});
+
+// ---- live 3x3 junction check ----------------------------------------------------------------------
+// One request in flight; edits made meanwhile coalesce into a single re-check (~2 ms for 128x128).
+let jcBusy = false, jcDirty = false;
+function scheduleJunctionCheck() {
+  jcDirty = true;
+  if (!jcBusy) runJunctionCheck();
+}
+async function runJunctionCheck() {
+  jcBusy = true;
+  try {
+    while (jcDirty && currentBmp) {
+      jcDirty = false;
+      const bmp = currentBmp;
+      const payload = {
+        width: bmp.width, height: bmp.height, pixels: bmp.pixels.slice(), colorCount: bmp.palette.length,
+        symmetry: Number(document.getElementById('selSym').value),
+        periodicInput: document.getElementById('chkPerIn').checked
+      };
+      let res = null;
+      try {
+        const d = await (await postApi('/api/junctions', JSON.stringify(payload))).json();
+        if (!d.error) res = d;
+      } catch { }
+      if (jcDirty || bmp !== currentBmp) continue;
+      junctions = res && { dead: new Map(res.dead.map((c, k) => [c, res.round[k]])), seam: new Set(res.seam) };
+      drawLockEditor();
+    }
+  } finally { jcBusy = false; }
+}
+document.getElementById('selSym').addEventListener('change', scheduleJunctionCheck);
+document.getElementById('chkPerIn').addEventListener('change', scheduleJunctionCheck);
 
 function canvasPixelFromEvent(e) {
   const c = document.getElementById('lockCanvas');
@@ -1890,22 +2155,72 @@ function canvasPixelFromEvent(e) {
   return y * currentBmp.width + x;
 }
 
+// Applies the brush to one cell. The stroke's undo snapshot is pushed on its first real change, so a
+// click that changes nothing leaves no empty step behind.
+function brushAt(i) {
+  if (brushMode === 'paint') {
+    if (currentBmp.pixels[i] === brushColor) return false;
+    if (strokeSnap) { pushUndo(strokeSnap); strokeSnap = null; }
+    currentBmp.pixels[i] = brushColor;
+  } else {
+    if (lockMask[i] === paintVal) return false;
+    if (strokeSnap) { pushUndo(strokeSnap); strokeSnap = null; }
+    lockMask[i] = paintVal;
+  }
+  return true;
+}
+// A fast drag skips cells between mouse events; walk the line between them so strokes stay solid.
+function brushLine(from, to) {
+  const w = currentBmp.width;
+  let x0 = from % w, y0 = Math.floor(from / w);
+  const x1 = to % w, y1 = Math.floor(to / w);
+  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy, changed = false;
+  while (true) {
+    changed = brushAt(y0 * w + x0) || changed;
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+  return changed;
+}
+function afterBrush() {
+  drawLockEditor();
+  if (brushMode === 'paint') scheduleJunctionCheck();
+}
+
 const lockCanvas = document.getElementById('lockCanvas');
 lockCanvas.onmousedown = e => {
   const i = canvasPixelFromEvent(e);
-  if (i < 0) return;
+  if (i < 0 || e.button !== 0) return;
+  e.preventDefault();
+  if (brushMode === 'paint' && e.altKey) {   // eyedropper
+    brushColor = currentBmp.pixels[i];
+    renderSwatches();
+    return;
+  }
   painting = true;
+  strokeSnap = editorSnapshot();
   paintVal = !lockMask[i];
-  lockMask[i] = paintVal;
-  drawLockEditor();
+  lastBrushIdx = i;
+  if (brushAt(i)) afterBrush();
 };
 lockCanvas.onmousemove = e => {
   if (!painting) return;
   const i = canvasPixelFromEvent(e);
-  if (i >= 0 && lockMask[i] !== paintVal) { lockMask[i] = paintVal; drawLockEditor(); }
+  if (i < 0) return;
+  const changed = lastBrushIdx >= 0 ? brushLine(lastBrushIdx, i) : brushAt(i);
+  lastBrushIdx = i;
+  if (changed) afterBrush();
 };
-window.onmouseup = () => { painting = false; };
-document.getElementById('btnClearLock').onclick = () => { lockMask.fill(false); drawLockEditor(); };
+window.onmouseup = () => { painting = false; strokeSnap = null; lastBrushIdx = -1; };
+document.getElementById('btnClearLock').onclick = () => {
+  if (!currentBmp || !lockMask.some(Boolean)) return;
+  pushUndo(editorSnapshot());
+  lockMask.fill(false);
+  drawLockEditor();
+};
 
 function toggleHostpool() {
   document.getElementById('hostpoolRow').style.display =
@@ -2083,6 +2398,12 @@ async function initExamples() {
 
   const box = document.getElementById('examples');
   box.innerHTML = '';
+  const blankBtn = document.createElement('button');
+  blankBtn.textContent = 'blank';
+  blankBtn.style.fontSize = '0.75rem';
+  blankBtn.title = 'empty 16×16 canvas to draw on';
+  blankBtn.onclick = () => { loadBitmapIntoEditor(blankSample()); setBrushMode('paint'); };
+  box.appendChild(blankBtn);
   exs.forEach((ex, i) => {
     const btn = document.createElement('button');
     btn.textContent = ex.name;
@@ -2107,11 +2428,18 @@ async function initExamples() {
     };
     box.appendChild(toggle);
 
-    const defSnip = allSnippets.find(s => s.name.startsWith('cluster_01')) || allSnippets[0];
-    loadBitmapIntoEditor(defSnip);
-  } else if (exs.length > 0) {
-    loadBitmapIntoEditor(exs[0]);
   }
+  // Studio opens on an empty canvas with the brush in hand, so drawing your own sample is the default.
+  loadBitmapIntoEditor(blankSample());
+  setBrushMode('paint');
+}
+
+// Three grays, so the preview uses the studio's own abyss / sea / ivory theme (displayPalette), and
+// background, floor and wall roles have a color each.
+function blankSample() {
+  const w = 16, h = 16;
+  return { name: 'blank', width: w, height: h, pixels: new Array(w * h).fill(0),
+    palette: [[0, 0, 0], [128, 128, 128], [255, 255, 255]], bgColor: 0 };
 }
 
 function renderLiveProgress(p) {
@@ -2294,6 +2622,7 @@ function showFinal(D) {
   const auditing = D.cells.some(c => c.pass && !c.pass.audited) || (D.origPass && !D.origPass.audited);
   setStatus(doneText(D) + (auditing ? ' auditing pass rates…' : ''));
   document.getElementById('btnDownload').disabled = !selCell;
+  document.getElementById('btnPromote').disabled = !selCell;
   renderResult();
   if (selCell) runReroll(true);
 }
@@ -2744,6 +3073,29 @@ async function runReroll(useSolved) {
 }
 
 document.getElementById('btnRerollSolved').onclick = () => runReroll(true);
+
+// Promote: the selected elite's repaired sample becomes the editor's input, so the next pass can lock
+// what's good and re-solve the rest. Undoable like any other edit; locks survive when the size does.
+document.getElementById('btnPromote').onclick = () => {
+  const D = lastResult;
+  if (!D || !selCell || !currentBmp) return;
+  pushUndo(editorSnapshot());
+  const sameSize = D.bw === currentBmp.width && D.bh === currentBmp.height;
+  const paletteChanged = D.palette.length !== currentBmp.palette.length;
+  currentBmp = {
+    name: currentBmp.name.replace(/_solved$/, '') + '_solved',
+    width: D.bw, height: D.bh,
+    pixels: selCell.bitmap.slice(), sourcePixels: selCell.bitmap.slice(),
+    palette: D.palette, bgColor: D.bgColor ?? currentBmp.bgColor
+  };
+  if (!sameSize) lockMask = new Array(D.bw * D.bh).fill(false);
+  if (paletteChanged) setColorOptions(currentBmp.palette, false);
+  if (brushColor >= currentBmp.palette.length) brushColor = 0;
+  renderSwatches();
+  drawLockEditor();
+  scheduleJunctionCheck();
+  setStatus('solved sample is now the input. ctrl+z to go back.');
+};
 document.getElementById('btnRerollOrig').onclick = () => runReroll(false);
 
 document.getElementById('chkNovel').onchange = e => {
