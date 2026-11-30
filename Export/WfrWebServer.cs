@@ -40,6 +40,10 @@ public static class WfrWebServer
         public int GenW { get; set; } = 44;
         public int GenH { get; set; } = 30;
         public string? HostpoolDir { get; set; }
+        /// <summary>Fresh rolls a candidate must win again on before it takes a grid slot (0 = off).</summary>
+        public int Confirm { get; set; } = 20;
+        /// <summary>Fresh rolls per elite in the post-search audit (0 = skip).</summary>
+        public int Audit { get; set; } = 100;
     }
 
     public sealed class RerollRequestDto
@@ -465,7 +469,7 @@ public static class WfrWebServer
                             if (cs.Length > 0) previewMask = cs[0];
                         }
 
-                        var result = ExecuteCompile(req, defaultHostpool, snap =>
+                        var res = RunCompile(req, defaultHostpool, auditRollouts: 0, onProgress: snap =>
                         {
                             origCodesCache ??= WfrCompiler.Collect3x3Codes(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Symmetry, req.PeriodicInput);
                             bool isWallRim = req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase)
@@ -507,7 +511,20 @@ public static class WfrWebServer
                                 cells = snap.Cells.Select(c => new { bx = c.Bx, by = c.By, fitness = c.Fitness }).ToArray()
                             });
                         });
-                        SendLine(new { type = "done", result });
+                        SendLine(new { type = "done", result = BuildCompilePayload(res) });
+
+                        // Search-time numbers are on screen; now replace them with audited ones, best first.
+                        int auditN = Math.Clamp(req.Audit, 0, 400);
+                        if (auditN > 0)
+                        {
+                            var audited = WfrCompiler.Audit(res, auditN, el =>
+                            {
+                                if (el is null) return;
+                                SendLine(new { type = "audit", bx = el.BinX, by = el.BinY, fitness = Math.Round(el.Eval.Fitness, 2), metrics = el.Eval.Metrics, pass = PassObj(el.Eval) });
+                            });
+                            SendLine(new { type = "audit", original = true, metrics = audited.OriginalEval.Metrics, pass = PassObj(audited.OriginalEval) });
+                            SendLine(new { type = "audit-done" });
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -520,8 +537,24 @@ public static class WfrWebServer
                     return;
                 }
 
-                var resultObj = ExecuteCompile(req, defaultHostpool, onProgress: null);
+                var resultObj = BuildCompilePayload(RunCompile(req, defaultHostpool, auditRollouts: Math.Clamp(req.Audit, 0, 400), onProgress: null));
                 WriteJson(ctx.Response, 200, resultObj);
+                return;
+            }
+
+            if (method == "POST" && path == "/api/size-curve")
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                var req = JsonSerializer.Deserialize<CompileRequestDto>(reader.ReadToEnd(), JsonOpts)
+                    ?? throw new InvalidDataException("Invalid size-curve request JSON.");
+                var palette = ToValidatedPalette(req.Palette);
+                var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, palette.Length, req.BgColor, "pixels");
+                var profile = ResolveRequestProfile(req);
+                var points = WfrCompiler.SizeCurve(pixels, req.Width, req.Height, palette.Length, (byte)req.BgColor, profile);
+                WriteJson(ctx.Response, 200, new
+                {
+                    points = points.Select(p => new { w = p.Width, h = p.Height, pass = PassObj(p.Pass, audited: true), clamped = p.Clamped }).ToArray()
+                });
                 return;
             }
 
@@ -584,18 +617,36 @@ public static class WfrWebServer
         return result;
     }
 
-    private static object ExecuteCompile(CompileRequestDto req, string? defaultHostpool, Action<WfrProgressSnapshot>? onProgress)
-    {
-        var palette = ToValidatedPalette(req.Palette);
-        var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, palette.Length, req.BgColor, "pixels");
-        var bmp = new IndexedBitmap(req.Name, req.Width, req.Height, pixels, palette, (byte)req.BgColor);
+    /// <summary>A pass rate with its 95% range, as sent to the page.</summary>
+    private static object PassObj(WfrEval ev) => PassObj(PassStats.Wilson(ev.Passes, ev.Rolls), ev.Audited);
 
+    private static object PassObj(PassRange r, bool audited) => new
+    {
+        passes = r.Passes,
+        rolls = r.Rolls,
+        rate = Math.Round(r.Rate, 4),
+        low = Math.Round(r.Low, 4),
+        high = Math.Round(r.High, 4),
+        audited
+    };
+
+    private static ProfileTargetConfig ResolveRequestProfile(CompileRequestDto req)
+    {
         var profile = ProfileLibrary.Resolve(
             req.Profile, req.MinSize, req.MaxSize, req.Symmetry, req.GenW, req.GenH,
             periodicInput: req.PeriodicInput,
             periodicOutput: req.PeriodicOutput,
             groundColor: req.GroundColor);
-        profile = profile with { AutoCropBorder = req.AutoCrop && (req.LockMask is null || !req.LockMask.Any(x => x)) };
+        return profile with { AutoCropBorder = req.AutoCrop && (req.LockMask is null || !req.LockMask.Any(x => x)) };
+    }
+
+    private static WfrCompileResult RunCompile(CompileRequestDto req, string? defaultHostpool, int auditRollouts, Action<WfrProgressSnapshot>? onProgress)
+    {
+        var palette = ToValidatedPalette(req.Palette);
+        var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, palette.Length, req.BgColor, "pixels");
+        var bmp = new IndexedBitmap(req.Name, req.Width, req.Height, pixels, palette, (byte)req.BgColor);
+
+        var profile = ResolveRequestProfile(req);
 
         CanyonMask[]? canyons = null;
         if (profile.Mode == "canyon")
@@ -618,8 +669,15 @@ public static class WfrWebServer
             maxDiffs: maxDiffs,
             lockMask: lockMask,
             quiet: true,
-            onProgress: onProgress);
+            onProgress: onProgress,
+            confirmRollouts: Math.Clamp(req.Confirm, 0, 60),
+            auditRollouts: auditRollouts);
+        return res;
+    }
 
+    private static object BuildCompilePayload(WfrCompileResult res)
+    {
+        var profile = res.Profile;
         var origCodes = WfrCompiler.Collect3x3Codes(
             res.Original.Pixels, res.Original.Width, res.Original.Height,
             profile.Symmetry, profile.PeriodicInput);
@@ -696,6 +754,7 @@ public static class WfrWebServer
                     patterns = ev.PatternCount,
                     diffs = ev.PixelDiffs,
                     metrics = ev.Metrics,
+                    pass = PassObj(ev),
                     bitmap = el.Pixels.Select(b => (int)b).ToArray(),
                     samples
                 });
@@ -715,6 +774,7 @@ public static class WfrWebServer
             origPatterns = res.OriginalEval.PatternCount,
             origSuccessPct = Math.Round(res.OriginalEval.SuccessRate * 100.0, 1),
             origMetrics = res.OriginalEval.Metrics,
+            origPass = PassObj(res.OriginalEval),
             weights = profile.Weights,
             beforeSample,
             binsX = profile.BinsX,
@@ -1987,19 +2047,14 @@ document.getElementById('btnRun').onclick = async () => {
         if (!line) continue;
         const msg = JSON.parse(line);
         if (msg.type === 'progress') renderLiveProgress(msg);
-        else if (msg.type === 'done') finalData = msg.result;
+        else if (msg.type === 'done') { finalData = msg.result; showFinal(finalData); }
+        else if (msg.type === 'audit') applyAudit(finalData, msg);
+        else if (msg.type === 'audit-done') setStatus(doneText(finalData) + ' Pass rates audited.');
         else if (msg.type === 'error') throw new Error(msg.error);
       }
     }
 
     if (!finalData) throw new Error('Stream ended without final compile result.');
-    progFill.style.width = '100%';
-    lastResult = finalData;
-    selCell = finalData.cells.reduce((a, b) => (!a || b.fitness > a.fitness ? b : a), null);
-    setStatus(`Done in ${finalData.elapsedSec}s. ${finalData.filled} of ${finalData.binsX*finalData.binsY} cells filled, ${finalData.totalEvaluated} bitmaps tried.`);
-    document.getElementById('btnDownload').disabled = !selCell;
-    renderResult();
-    if (selCell) runReroll(true);
   } catch (err) {
     setStatus(friendlyError(err), true); document.getElementById('resGrid').classList.add('stale');
   } finally {
@@ -2008,6 +2063,74 @@ document.getElementById('btnRun').onclick = async () => {
     setTimeout(() => progWrap.classList.remove('active'), 650);
   }
 };
+
+function doneText(D) {
+  return `Done in ${D.elapsedSec}s. ${D.filled} of ${D.binsX*D.binsY} cells filled, ${D.totalEvaluated} bitmaps tried.`;
+}
+
+// Results go on screen as soon as the search ends; pass rates are marked provisional until the
+// audit's fresh rolls replace them, cell by cell, best first.
+function showFinal(D) {
+  document.getElementById('progFill').style.width = '100%';
+  lastResult = D;
+  selCell = D.cells.reduce((a, b) => (!a || b.fitness > a.fitness ? b : a), null);
+  const auditing = D.cells.some(c => c.pass && !c.pass.audited) || (D.origPass && !D.origPass.audited);
+  setStatus(doneText(D) + (auditing ? ' Auditing pass rates…' : ''));
+  document.getElementById('btnDownload').disabled = !selCell;
+  renderResult();
+  if (selCell) runReroll(true);
+}
+
+function applyAudit(D, msg) {
+  if (!D) return;
+  if (msg.original) {
+    D.origMetrics = msg.metrics; D.origPass = msg.pass;
+    if (selCell) renderSelectedCell();
+    return;
+  }
+  const c = D.cells.find(c => c.bx === msg.bx && c.by === msg.by);
+  if (!c) return;
+  c.metrics = msg.metrics; c.pass = msg.pass;
+  if (c === selCell) renderSelectedCell();
+}
+
+// "98% (93–99%, n=100)", plus the word provisional while the number is still the search-time one.
+function passText(p, fallbackPct) {
+  if (!p || !p.rolls) return `${fallbackPct ?? '?'}%`;
+  const pct = v => Math.round(v * 100);
+  return `${pct(p.rate)}% (${pct(p.low)}–${pct(p.high)}%, n=${p.rolls})` + (p.audited ? '' : ' provisional');
+}
+
+async function runSizeCheck() {
+  const D = lastResult, c = selCell;
+  if (!D || !c) return;
+  const key = `${c.bx},${c.by}`;
+  // The caption is rebuilt whenever an audit line lands, so look the output span up each time.
+  const show = txt => { const o = document.getElementById('sizeCheckOut'); if (o && o.dataset.cell === key) o.textContent = txt; };
+  show(' checking…');
+  try {
+    const payload = {
+      width: D.bw, height: D.bh, pixels: c.bitmap, palette: D.palette, bgColor: D.bgColor,
+      profile: document.getElementById('selProfile').value,
+      symmetry: Number(document.getElementById('selSym').value),
+      periodicInput: document.getElementById('chkPerIn').checked,
+      periodicOutput: document.getElementById('chkPerOut').checked,
+      groundColor: Number(document.getElementById('selGround').value),
+      minSize: Number(document.getElementById('inMinSize').value),
+      maxSize: Number(document.getElementById('inMaxSize').value),
+      genW: Number(document.getElementById('inGenW').value),
+      genH: Number(document.getElementById('inGenH').value)
+    };
+    const resp = await fetch('/api/size-curve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const j = await resp.json();
+    if (!resp.ok) throw new Error(j.error || `HTTP ${resp.status}`);
+    show(j.points.length
+      ? ' ' + j.points.map(p => `${p.w}x${p.h} ${passText(p.pass)}${p.clamped ? ' (clamped)' : ''}`).join(' | ')
+      : ' no size check for mask profiles');
+  } catch (err) {
+    show(' size check failed: ' + err.message);
+  }
+}
 
 function pelagicColor(t) {
   const stops = [
@@ -2223,7 +2346,7 @@ function renderSelectedCell() {
 
   // Both captions carry the same averaged numbers; the single map on screen is labelled as one roll.
   const capFor = (m, pass) => {
-    const bits = [`pass <b>${pass}%</b>`];
+    const bits = [`pass <b>${pass}</b>`];
     if (m.connectivity_pct !== undefined) bits.push(`conn <b>${m.connectivity_pct}%</b>`);
     if (m.playable_cov_pct !== undefined) bits.push(`playable <b>${m.playable_cov_pct}%</b>`);
     return 'Average: ' + bits.join(', ');
@@ -2231,9 +2354,14 @@ function renderSelectedCell() {
   const rawAfterLbl = (selCell.samples[0]?.label || '').replace(/^Median (Dungeon|Collapse) \| /i, '').replace(/ \| /g, ', ');
   document.getElementById('beforeTitle').textContent = 'Before (original)';
   document.getElementById('afterTitle').textContent = `After (solved, ${selCell.diffs} px edited)`;
-  document.getElementById('beforeSub').innerHTML = capFor(OM, D.origSuccessPct) + '<span class="shown">map shown: one sample roll</span>';
-  document.getElementById('afterSub').innerHTML = capFor(selCell.metrics, selCell.metrics.success_pct ?? '?') +
+  document.getElementById('beforeSub').innerHTML = capFor(OM, passText(D.origPass, D.origSuccessPct)) + '<span class="shown">map shown: one sample roll</span>';
+  const keepSize = document.getElementById('sizeCheckOut');
+  const sizeTxt = keepSize && keepSize.dataset.cell === `${selCell.bx},${selCell.by}` ? keepSize.textContent : '';
+  document.getElementById('afterSub').innerHTML = capFor(selCell.metrics, passText(selCell.pass, selCell.metrics.success_pct)) +
+    ` <button type="button" id="btnSizeCheck">size check</button><span id="sizeCheckOut" data-cell="${selCell.bx},${selCell.by}"></span>` +
     `<span class="shown">map shown: median roll${rawAfterLbl ? ', ' + rawAfterLbl : ''}</span>`;
+  document.getElementById('sizeCheckOut').textContent = sizeTxt;
+  document.getElementById('btnSizeCheck').onclick = runSizeCheck;
   drawMapCanvas(document.getElementById('cBefore'), D.beforeSample, D.palette, false);
   if (!morphActive) {
     drawMapCanvas(document.getElementById('cAfter'), selCell.samples[0], D.palette, document.getElementById('chkNovel').checked);
