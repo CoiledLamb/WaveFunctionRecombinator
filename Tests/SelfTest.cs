@@ -89,6 +89,12 @@ public static class SelfTest
         return true;
     }
 
+    private static bool Throws<T>(Action body) where T : Exception
+    {
+        try { body(); return false; }
+        catch (T) { return true; }
+    }
+
     private static WfrEval ZeroPassEval(int rolls)
         => new WfrEval(false, -1, 0, 0, 0, 0, 0, new(), [], 0, 0, []) { Rolls = rolls, Passes = 0 };
 
@@ -213,6 +219,85 @@ public static class SelfTest
         {
             var r = RunNetwork192();
             Check(WfrCompiler.SizeCurve(r.Original.Pixels, r.Original.Width, r.Original.Height, r.Original.Palette.Length, r.Original.BackgroundColorIndex, r.Profile with { Mode = "canyon" }).Length == 0, "no curve for mask profiles");
+        }),
+        ("cancel_before_start", () =>
+        {
+            var bmp = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "inputs", "road_web_2color.png"), autoCropBorder: false);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null);
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            Check(Throws<OperationCanceledException>(() => WfrCompiler.Run(bmp, profile, iterations: 192, rolloutsPerCandidate: 10, quiet: true, confirmRollouts: 0, auditRollouts: 0, cancellationToken: cts.Token)),
+                "a cancelled token stops the run before it starts");
+        }),
+        ("cancel_mid_search", () =>
+        {
+            var bmp = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "inputs", "road_web_2color.png"), autoCropBorder: false);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null);
+            using var cts = new CancellationTokenSource();
+            int lastEvaluated = -1;
+            bool threw = Throws<OperationCanceledException>(() => WfrCompiler.Run(bmp, profile, iterations: 5000, rolloutsPerCandidate: 10, quiet: true, confirmRollouts: 0, auditRollouts: 0,
+                onProgress: snap => { lastEvaluated = snap.Evaluated; if (snap.Phase == "evolving") cts.Cancel(); },
+                cancellationToken: cts.Token));
+            Check(threw, "cancelling from a progress callback stops the run");
+            Check(lastEvaluated > 0 && lastEvaluated < 5000, $"stopped after the first batch, not at the end ({lastEvaluated} of 5000)");
+        }),
+        ("cancel_audit", () =>
+        {
+            var before = RunNetwork192(confirm: 20, audit: 0);
+            using var cts = new CancellationTokenSource();
+            int seen = 0;
+            Check(Throws<OperationCanceledException>(() => WfrCompiler.Audit(before, 20, _ => { if (++seen == 1) cts.Cancel(); }, cancellationToken: cts.Token)),
+                "audit stops when cancelled");
+            Check(seen < before.FilledCells + 1, $"audit stopped early ({seen} of {before.FilledCells + 1})");
+        }),
+        ("cancel_size_curve", () =>
+        {
+            var r = RunNetwork192();
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            Check(Throws<OperationCanceledException>(() => WfrCompiler.SizeCurve(r.Original.Pixels, r.Original.Width, r.Original.Height, r.Original.Palette.Length, r.Original.BackgroundColorIndex, r.Profile, cancellationToken: cts.Token)),
+                "size check stops when cancelled");
+        }),
+        ("job_slot_single_flight", () =>
+        {
+            var slot = new WfrQud.Export.WfrWebServer.JobSlot();
+            var first = slot.Begin();
+            var second = Task.Run(() => slot.Begin());
+            Check(SpinWait.SpinUntil(() => first.Token.IsCancellationRequested, 2000), "a new job cancels the running one");
+            Check(!second.Wait(100), "the new job waits for the old one to let go");
+            first.Dispose();
+            Check(second.Wait(2000), "then it takes the slot");
+            using var lease = second.Result;
+            Check(!lease.Token.IsCancellationRequested, "the new job is not cancelled");
+            Check(slot.Stop() && lease.Token.IsCancellationRequested, "stop cancels the running job");
+        }),
+        ("job_slot_waiter_superseded", () =>
+        {
+            var slot = new WfrQud.Export.WfrWebServer.JobSlot();
+            var first = slot.Begin();
+            var second = Task.Run(() => slot.Begin());
+            Check(SpinWait.SpinUntil(() => first.Token.IsCancellationRequested, 2000), "first cancelled");
+            var third = Task.Run(() => slot.Begin());
+            Check(Throws<OperationCanceledException>(() => { try { second.Wait(2000); } catch (AggregateException ae) { throw ae.InnerException!; } }), "a job still waiting is dropped by a newer one");
+            first.Dispose();
+            Check(third.Wait(2000), "the newest job runs");
+            third.Result.Dispose();
+            Check(!slot.Stop(), "nothing left to stop");
+        }),
+        ("host_check", () =>
+        {
+            foreach (var ok in new[] { "localhost:5050", "127.0.0.1:5050", "[::1]:5050", "LOCALHOST:5050" })
+                Check(WfrQud.Export.WfrWebServer.IsLocalHost(ok, 5050), "should allow " + ok);
+            foreach (var bad in new[] { null, "", "evil.example:5050", "localhost.evil.example:5050", "localhost:5051", "localhost", "127.0.0.2:5050", "user@localhost:5050", "localhost:5050/x", "0.0.0.0:5050" })
+                Check(!WfrQud.Export.WfrWebServer.IsLocalHost(bad, 5050), "should block " + (bad ?? "null"));
+        }),
+        ("token_check", () =>
+        {
+            Check(WfrQud.Export.WfrWebServer.IsSessionToken("abc123", "abc123"), "match");
+            Check(!WfrQud.Export.WfrWebServer.IsSessionToken(null, "abc123"), "missing");
+            Check(!WfrQud.Export.WfrWebServer.IsSessionToken("", "abc123"), "empty");
+            Check(!WfrQud.Export.WfrWebServer.IsSessionToken("abc124", "abc123"), "wrong");
+            Check(!WfrQud.Export.WfrWebServer.IsSessionToken("abc1234", "abc123"), "longer");
         }),
     ];
 
