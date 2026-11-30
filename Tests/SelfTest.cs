@@ -54,7 +54,9 @@ public static class SelfTest
     // the search itself changed. Measured with the .NET 10 runtime on Linux x64.
     // Re-captured for #15: motif fidelity now compares 2x2 motifs under the profile's symmetry
     // (was 97.7315 before; the same run with symmetry-blind motifs still gives that).
-    private const double GoldenFitness = 97.6415;
+    // Re-captured for #17: the entropy heap draws tie-break jitter once per cell at tick 0 instead of every
+    // step, so rollouts take a different random stream (was 97.6415 with the linear scan).
+    private const double GoldenFitness = 97.8838;
     private const int GoldenFilled = 24;
 
     private static List<WfrElite> Elites(WfrCompileResult r)
@@ -151,22 +153,6 @@ public static class SelfTest
     }
 
     private static int IndexOf(IndexedBitmap b, PngRenderer.Rgba c) => Array.IndexOf(b.Palette, c);
-
-    /// <summary>The wall-rim check as it was before #14: bg must be 0 and floor must be 1.</summary>
-    private static bool LegacyWallRim(byte[] px, int w, int h, int k, byte bg)
-    {
-        if (k < 3 || bg != 0) return false;
-        int floor = 0, touch = 0;
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-            {
-                int i = y * w + x;
-                if (px[i] != 1) continue;
-                floor++;
-                if ((x > 0 && px[i - 1] == 0) || (x + 1 < w && px[i + 1] == 0) || (y > 0 && px[i - w] == 0) || (y + 1 < h && px[i + w] == 0)) touch++;
-            }
-        return floor >= 8 && (double)touch / floor < 0.08;
-    }
 
     private static CanyonMask AllCarvable(int w, int h)
         => new("t", w, h, new MaskCell[w * h], Enumerable.Repeat('.', w * h).ToArray(), new int[w * h], 0, w * h);
@@ -443,6 +429,31 @@ public static class SelfTest
             Check(!WfrQud.Export.WfrWebServer.IsSessionToken("abc1234", "abc123"), "longer");
         }),
 
+        ("studio_junction_check", () =>
+        {
+            // 8x8 empty map with a 2x2 block cut by the top edge: non-periodic, nothing can sit above it.
+            var px = new int[64];
+            px[4] = px[5] = px[8 + 4] = px[8 + 5] = 1;
+            var open = WfrQud.Export.WfrWebServer.CheckJunctions(px, 8, 8, 2, 1, periodicInput: false);
+            Check(open.Dead.Length > 0 && open.Seam.Length == 0, $"open: {open.Dead.Length} dead, {open.Seam.Length} seam");
+            Check(open.Dead.Length == open.Round.Length && open.Round.All(r => r >= 1), "one round per dead cell");
+            Check(open.Dead.Contains(1 * 8 + 4), "the window over the cut block (4,1) is dead");
+            Check(open.Dead.All(i => i % 8 is >= 1 and <= 6 && i / 8 is >= 1 and <= 6), "only cells with a full window");
+
+            // the same picture read as a tile: never dead, and the block only meets itself across the wrap
+            var wrap = WfrQud.Export.WfrWebServer.CheckJunctions(px, 8, 8, 2, 1, periodicInput: true);
+            Check(wrap.Dead.Length == 0, "periodic input is never dead");
+            Check(wrap.Seam.Length > 0 && wrap.Seam.All(i => i / 8 is 0 or 7 || i % 8 is 0 or 7), "seam-only cells sit on the frame");
+
+            // a clean tile has nothing to show
+            var empty = WfrQud.Export.WfrWebServer.CheckJunctions(new int[64], 8, 8, 2, 8, periodicInput: false);
+            Check(empty.Dead.Length == 0 && empty.Seam.Length == 0, "empty map is clean");
+
+            Check(Throws<InvalidDataException>(() => WfrQud.Export.WfrWebServer.CheckJunctions(px, 8, 8, 2, 3, false)), "bad symmetry");
+            Check(Throws<InvalidDataException>(() => WfrQud.Export.WfrWebServer.CheckJunctions(new int[63], 8, 8, 2, 1, false)), "wrong pixel count");
+            Check(Throws<InvalidDataException>(() => WfrQud.Export.WfrWebServer.CheckJunctions(new int[300 * 300], 300, 300, 2, 1, false)), "too big");
+        }),
+
         // ---- #13 alpha -------------------------------------------------------------------
         ("alpha_kept_apart_from_black", () =>
         {
@@ -482,7 +493,8 @@ public static class SelfTest
             Check(wall == 1 && floor == 2, $"fixture is luminance-swapped (wall {wall}, floor {floor})");
             var r = ColorRoles.Infer(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex);
             Check(r.Floor == floor && r.Wall == wall, $"floor {floor} wall {wall}, got floor {r.Floor} wall {r.Wall}");
-            Check(UniversalMetrics.IsWallRimEncoding(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex), "reads as wall-rim");
+            Check(!ColorRoles.Resolve(false, -1, -1, b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex).WallRim,
+                "open profiles get no floor or wall");
         }),
         ("roles_dark_floor_light_wall", () =>
         {
@@ -523,20 +535,41 @@ public static class SelfTest
             var bgRun = WfrCompiler.Run(b, profile with { BgColor = 1 }, iterations: 64, rolloutsPerCandidate: 4, quiet: true, confirmRollouts: 0, auditRollouts: 0);
             Check(bgRun.Original.BackgroundColorIndex == 1, "bg override applies");
         }),
-        ("roles_match_legacy_on_inputs", () =>
+        ("roles_presets_read_floor_1_wall_2", () =>
         {
-            // Where the old check could answer (bg 0), the shape-based one agrees on every bundled input and preset.
-            int rims = 0, total = 0;
-            foreach (var b in BundledInputs())
+            // Every bundled dungeon preset is black rock, grey floor, white wall rim.
+            int total = 0;
+            foreach (var f in Directory.GetFiles(Path.Combine(Root(), "presets"), "*.png", SearchOption.AllDirectories).OrderBy(f => f))
             {
+                var b = PngDecoder.LoadIndexedPng(f, autoCropBorder: false);
+                var r = ColorRoles.Resolve(true, -1, -1, b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex);
                 total++;
-                if (b.BackgroundColorIndex != 0) continue;
-                bool legacy = LegacyWallRim(b.Pixels, b.Width, b.Height, b.Palette.Length, 0);
-                var r = ColorRoles.Infer(b.Pixels, b.Width, b.Height, b.Palette.Length, 0);
-                Check(r.WallRim == legacy, $"{b.Name}: legacy {legacy}, now {r.WallRim} (floor {r.Floor} wall {r.Wall}, k {b.Palette.Length}, {string.Join(" ", b.Palette)})");
-                if (legacy) { rims++; Check(r.Floor == 1, $"{b.Name}: floor stays 1, got {r.Floor}"); }
+                Check(r.Floor == 1 && r.Wall == 2, $"{b.Name}: floor {r.Floor} wall {r.Wall}");
             }
-            Console.WriteLine($"    {total} bitmaps, {rims} wall-rim");
+            Check(total >= 30, $"found the presets ({total})");
+            Console.WriteLine($"    {total} presets");
+        }),
+        ("warren_folded_into_dungeon", () =>
+        {
+            bool threw = false;
+            try { WfrQud.Profiles.ProfileLibrary.Resolve("warren", 9, 45, null, null, null); }
+            catch (ArgumentException e) { threw = true; Check(e.Message.Contains("--canyon"), e.Message); }
+            Check(threw, "warren is gone and says where it went");
+            threw = false;
+            try { WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null, canyon: true); }
+            catch (ArgumentException) { threw = true; }
+            Check(threw, "canyon carving needs a wall-rim profile");
+            var p = WfrQud.Profiles.ProfileLibrary.Resolve("dungeon", 9, 45, null, null, null, canyon: true);
+            Check(p.Mode == "canyon" && p.WallRim, "dungeon --canyon");
+        }),
+        ("dungeon_in_canyon_runs", () =>
+        {
+            var b = LoadArt(DungeonArt, c => c == '#' ? Rock : c == 'W' ? DarkWall : Sandstone);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("dungeon", 4, 30, null, null, null, canyon: true) with { AutoCropBorder = false };
+            var r = WfrCompiler.Run(b, profile, [AllCarvable(24, 16)], iterations: 32, rolloutsPerCandidate: 4, quiet: true, confirmRollouts: 0, auditRollouts: 0);
+            Check(r.Profile.FloorColor == IndexOf(b, Sandstone), $"floor from dungeon's resolve, got {r.Profile.FloorColor}");
+            Check(r.OriginalEval.Valid, "the original carves");
+            Check(r.FilledCells > 0, "grid gets cells");
         }),
 
         // ---- #15 symmetry-aware motifs, wrapped novelty mask -----------------------------
@@ -604,7 +637,7 @@ public static class SelfTest
     public static int Run(string? filter)
     {
         int failed = 0, ran = 0;
-        foreach (var (name, body) in All().Concat(StaticDeadPatternTests.All()))
+        foreach (var (name, body) in All().Concat(StaticDeadPatternTests.All()).Concat(BorderPinTests.All()).Concat(EntropyHeapTests.All()))
         {
             if (filter is not null && !name.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
             ran++;

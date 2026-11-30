@@ -23,7 +23,7 @@ Hand-drawn `N=3` overlapping Wave Function Collapse (WFC) samples break easily. 
 **WFR Studio** treats your sample PNG as a genome. It tries small pixel edits, tests each one by running real collapses, and keeps the best. The search is multi-threaded **MAP-Elites** on an **AC-4 overlapping WFC engine**, at roughly 500–860 collapses per second on a desktop CPU. No NuGet dependencies.
 
 - **Lock masks.** Paint pixels cyan to protect hero rooms, sprites, or silhouettes you refuse to let the compiler touch.
-- **Five scoring profiles:** `repair`, `clusters`, `network`, `dungeon` (wall-rim rooms and corridors), and `warren` (masked canyon carving). Custom profiles load from JSON.
+- **Four scoring profiles:** `repair`, `clusters`, `network` and `dungeon` (wall-rim rooms and corridors). Add `--canyon` to carve a dungeon into Caves of Qud canyon masks instead of an open rectangle. Custom profiles load from JSON.
 - **Live compilation.** The heatmap, the best bitmap so far, and a sample collapse update as each batch finishes.
 - **39 hand-drawn dungeon presets:** room clusters, corridor junctions, paired rooms, chambers, and loop rings. Load one, or pick several and pack them into one sample.
 - **A workbench for checking results.** Roll four new maps, replay a collapse step by step (`watch collapse`), and re-solve random patches in a loop (`morph`). The solved sample, a composed sample, and any generated map each save as a 1:1 PNG in the original palette.
@@ -91,7 +91,7 @@ dotnet run -c Release -- compile --input inputs/sideview_platformer.png \
   --periodic-input false --ground 1
 ```
 
-Run `dotnet run -c Release -- help` for all CLI flags (`--sym 1|2|4|8`, `--periodic-input`, `--periodic-output`, `--ground`, `--lock-mask`, `--max-diffs`, `--min-size`, `--max-size`, `--gen-w`, `--gen-h`, `--confirm`, `--audit`, `--profile custom.json`). `truthcheck` takes the same flags plus `--truth N` and reports how far the run's pass rates sit from an N-roll re-measurement; `selftest` runs the built-in tests.
+Run `dotnet run -c Release -- help` for all CLI flags (`--sym 1|2|4|8`, `--periodic-input`, `--periodic-output`, `--ground`, `--sky`, `--closed`, `--lock-mask`, `--max-diffs`, `--min-size`, `--max-size`, `--gen-w`, `--gen-h`, `--confirm`, `--audit`, `--profile custom.json`). `truthcheck` takes the same flags plus `--truth N` and reports how far the run's pass rates sit from an N-roll re-measurement; `selftest` runs the built-in tests.
 
 ---
 

@@ -18,11 +18,13 @@ if (mode is "help" or "--help" or "-h")
           Evolve a contradiction-free, dial-calibrated WFC sample PNG across all CPU threads.
 
     Options:
-      --profile <repair|clusters|network|dungeon|warren|custom.json>   Scoring profile (default: repair)
+      --profile <repair|clusters|network|dungeon|custom.json>   Scoring profile (default: repair)
       --sym <1|2|4|8>                 Pattern symmetry (1=none, 2=flipX, 4=rotations, 8=D4)
       --periodic-input <true|false>   Wrap sample PNG edges when extracting 3x3 patches
       --periodic-output <true|false>  Wrap generated map edges (for seamless tileable outputs)
       --ground <color_index>          Pin bottom row to color index (side-view platformers/facades)
+      --sky <color_index>             Pin top row to color index
+      --closed <true|false>           Pin every edge of generated maps to the background color (closed dungeon frame; sky/ground rows win)
       --bg-color <color_index>        Background color (default: the most common border color)
       --floor-color <color_index>     Walkable floor for wall-rim scoring (default: found from the picture; turns on dungeon scoring)
       --wall-color <color_index>      Wall rim color (default: the color that rims the floor)
@@ -31,7 +33,8 @@ if (mode is "help" or "--help" or "-h")
       --min-size <N> --max-size <N>   Target cluster / room tile area range
       --gen-w <W> --gen-h <H>         Generated map dimensions for open profiles
       --iters2 <N> --rollouts <K>     MAP-Elites iterations and rollouts per candidate
-      --hostpool <dir> --canyons <N>  Caves of Qud hostpool JSON directory (warren profile)
+      --canyon                        Carve into canyon masks instead of an open rectangle (dungeon / wall-rim profiles)
+      --hostpool <dir> --canyons <N>  Caves of Qud hostpool JSON directory for --canyon (default: 6 synthetic 80x25 canyons)
       --no-crop                       Disable automatic border padding trim
       --confirm <N>                   Fresh rolls a candidate must win again on before taking a grid slot (default 20, 0 = off)
       --audit <N>                     Fresh rolls per elite after the search; pass rates print as a 95% range (default 100, 0 = skip)
@@ -52,6 +55,12 @@ if (mode is "help" or "--help" or "-h")
 if (mode == "rollout-bench")
 {
     RolloutBench.Run(args.Length > 1 ? int.Parse(args[1]) : 5);
+    return;
+}
+
+if (mode == "entropy-bench")
+{
+    EntropyBench.Run(args.Length > 1 ? int.Parse(args[1]) : 3);
     return;
 }
 
@@ -85,6 +94,8 @@ int? maxDiffs = GetArg(args, "--max-diffs") is { } md ? int.Parse(md) : null;
 bool? perInOverride = GetArg(args, "--periodic-input") is { } pi ? bool.Parse(pi) : null;
 bool? perOutOverride = GetArg(args, "--periodic-output") is { } po ? bool.Parse(po) : null;
 int? groundOverride = GetArg(args, "--ground") is { } gc ? int.Parse(gc) : null;
+int? skyOverride = GetArg(args, "--sky") is { } skc ? int.Parse(skc) : null;
+bool? closedOverride = GetArg(args, "--closed") is { } cb ? bool.Parse(cb) : null;
 int? bgColorOverride = GetArg(args, "--bg-color") is { } bgc ? int.Parse(bgc) : null;
 int? floorColorOverride = GetArg(args, "--floor-color") is { } fc ? int.Parse(fc) : null;
 int? wallColorOverride = GetArg(args, "--wall-color") is { } wc ? int.Parse(wc) : null;
@@ -429,12 +440,15 @@ byte[][]? LoadParents(IndexedBitmap input)
 (ProfileTargetConfig Profile, IndexedBitmap Bmp, bool[]? LockMask, CanyonMask[]? Canyons) PrepareCompile(string what)
 {
     if (inputPath is null)
-        throw new ArgumentException($"{what} requires --input <sample.png|.txt|.rpm> [--profile repair|clusters|network|dungeon|warren|custom.json]");
+        throw new ArgumentException($"{what} requires --input <sample.png|.txt|.rpm> [--profile repair|clusters|network|dungeon|custom.json] [--canyon]");
 
     bool noCrop = args.Any(a => a.Equals("--no-crop", StringComparison.OrdinalIgnoreCase));
     var profile = ProfileLibrary.Resolve(profileArg, minRoom, maxRoom, symOverride, genW, genH, perInOverride, perOutOverride, groundOverride,
-        bgColor: bgColorOverride, floorColor: floorColorOverride, wallColor: wallColorOverride);
+        bgColor: bgColorOverride, floorColor: floorColorOverride, wallColor: wallColorOverride,
+        canyon: args.Any(a => a.Equals("--canyon", StringComparison.OrdinalIgnoreCase)));
     if (noCrop) profile = profile with { AutoCropBorder = false };
+    if (skyOverride is { } skyC) profile = profile with { SkyColor = skyC };
+    if (closedOverride is { } closedB) profile = profile with { ClosedBorder = closedB };
 
     IndexedBitmap bmp = inputPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
         ? PngDecoder.LoadIndexedPng(inputPath, autoCropBorder: false)
