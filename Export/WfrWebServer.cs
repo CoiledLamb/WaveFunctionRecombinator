@@ -1956,11 +1956,12 @@ function setColorOptions(pal, reset) {
 }
 
 function loadBitmapIntoEditor(b) {
+  // Loading is an undo step like any edit, so a stray click on an example can't eat a drawing.
+  if (currentBmp) pushUndo(editorSnapshot());
   // Copy the pixels: the brush edits in place, and example/snippet objects must stay as shipped.
   currentBmp = { ...b, pixels: b.pixels.slice(), sourcePixels: b.pixels.slice() };
   b = currentBmp;
   lockMask = new Array(b.width * b.height).fill(false);
-  undoStack = []; redoStack = [];
   sel = null; lastEndIdx = -1; zoom = 1;
   brushColor = b.palette.findIndex((_, i) => i !== (b.bgColor ?? 0));
   junctions = null;
@@ -2127,13 +2128,14 @@ function renderSwatches() {
     sw.title = colorLabel(c, i);
     sw.setAttribute('aria-label', 'paint with ' + colorLabel(c, i));
     sw.setAttribute('aria-pressed', brushMode !== 'lock' && i === brushColor ? 'true' : 'false');
-    sw.title = colorLabel(c, i) + ' (double-click to change)';
+    sw.title = colorLabel(c, i) + ' (double-click to change, right-click to remove)';
     sw.onclick = () => {
       brushColor = i;
       if (brushMode === 'select' && sel) fillSelection(i);
       if (brushMode === 'lock') setBrushMode('paint'); else renderSwatches();
     };
     sw.ondblclick = () => pickColor(i);
+    sw.oncontextmenu = e => { e.preventDefault(); removeColor(i); };
     box.appendChild(sw);
   });
   if (currentBmp.palette.length < 16) {
@@ -2146,6 +2148,28 @@ function renderSwatches() {
     add.onclick = () => pickColor(currentBmp.palette.length);
     box.appendChild(add);
   }
+}
+
+// Right-click a swatch: drop a color nothing on the canvas (or in the sample it started from) uses.
+function removeColor(k) {
+  const b = currentBmp;
+  if (b.palette.length <= 2) { setStatus('a sample needs at least 2 colors.', true); return; }
+  if (k === (b.bgColor ?? 0)) { setStatus("that's the background color, so it stays.", true); return; }
+  if (b.pixels.includes(k) || (b.sourcePixels && b.sourcePixels.includes(k))) { setStatus('that color is still used on the canvas.', true); return; }
+  pushUndo(editorSnapshot());
+  const shift = v => v > k ? v - 1 : v;
+  b.palette = b.palette.filter((_, j) => j !== k);
+  b.pixels = b.pixels.map(shift);
+  if (b.sourcePixels) b.sourcePixels = b.sourcePixels.map(shift);
+  b.bgColor = shift(b.bgColor ?? 0);
+  if (brushColor === k) brushColor = b.palette.findIndex((_, j) => j !== b.bgColor);
+  else brushColor = shift(brushColor);
+  setColorOptions(b.palette, true);
+  document.getElementById('selBg').value = String(b.bgColor);
+  setStatus('');
+  renderSwatches();
+  drawLockEditor();
+  scheduleJunctionCheck();
 }
 
 // Palette edits change the real palette (what compiles and exports), as one undo step each.
@@ -2404,15 +2428,16 @@ function moveSelectionPreview(dx, dy) {
 // Palette, size and source are replaced (never mutated) by edits, so keeping references is enough.
 function editorSnapshot() {
   const b = currentBmp;
-  return { bmp: b, pixels: b.pixels.slice(), lock: lockMask.slice(), palette: b.palette, width: b.width, height: b.height, source: b.sourcePixels };
+  return { bmp: b, pixels: b.pixels.slice(), lock: lockMask.slice(), palette: b.palette, width: b.width, height: b.height, source: b.sourcePixels, bg: b.bgColor };
 }
 function restoreSnapshot(s) {
   const paletteChanged = s.bmp !== currentBmp || s.palette !== currentBmp.palette;
-  if (s.bmp !== currentBmp || s.width !== currentBmp.width || s.height !== currentBmp.height) { sel = null; lastEndIdx = -1; }
+  if (s.bmp !== currentBmp || s.width !== currentBmp.width || s.height !== currentBmp.height) { sel = null; lastEndIdx = -1; zoom = 1; }
   currentBmp = s.bmp;
-  Object.assign(currentBmp, { pixels: s.pixels, palette: s.palette, width: s.width, height: s.height, sourcePixels: s.source });
+  Object.assign(currentBmp, { pixels: s.pixels, palette: s.palette, width: s.width, height: s.height, sourcePixels: s.source, bgColor: s.bg });
   lockMask = s.lock;
   if (paletteChanged) setColorOptions(currentBmp.palette);
+  document.getElementById('selBg').value = String(currentBmp.bgColor ?? 0);
   if (brushColor >= currentBmp.palette.length) brushColor = 0;
   renderSwatches();
   drawLockEditor();
@@ -2632,7 +2657,15 @@ function drawLinePreview(to) {
   for (const i of lineCells(lineStart, to)) ctx.fillRect((i % w) * px, Math.floor(i / w) * px, px, px);
   ctx.globalAlpha = 1;
 }
+let lastPointer = null;   // last pointer spot over the canvas, so the outline can follow a pan or zoom
+function refreshCursor() {
+  if (!lastPointer || (brushMode === 'line' && lineStart >= 0)) return;
+  drawCursor(canvasPixelFromEvent(lastPointer));
+}
+lockCanvas.addEventListener('mouseleave', () => { lastPointer = null; });
+document.getElementById('canvasView').addEventListener('scroll', refreshCursor);
 lockCanvas.addEventListener('mousemove', e => {
+  lastPointer = { clientX: e.clientX, clientY: e.clientY };
   const i = canvasPixelFromEvent(e);
   if (brushMode === 'line' && lineStart >= 0) { if (i >= 0) { lineEnd = i; drawLinePreview(i); } }
   else drawCursor(i);
@@ -2653,7 +2686,7 @@ function setZoom(z, clientX, clientY) {
   const px = Number(c.dataset.px), nv = view.getBoundingClientRect();   // the view itself resizes when zoom starts
   view.scrollLeft = cx * px - (clientX - nv.left - view.clientLeft);
   view.scrollTop = cy * px - (clientY - nv.top - view.clientTop);
-  drawCursor(-1);
+  refreshCursor();
 }
 document.getElementById('canvasView').addEventListener('wheel', e => {
   if (!currentBmp) return;
@@ -2926,7 +2959,7 @@ async function initExamples() {
   if (allSnippets.length > 0) {
     const toggle = document.createElement('button');
     toggle.id = 'btnToggleSnips';
-    toggle.textContent = `warren snippets (${allSnippets.length}) ▾`;
+    toggle.textContent = `snippets (${allSnippets.length}) ▾`;
     toggle.style.fontSize = '0.75rem';
     toggle.style.borderColor = 'var(--gold)';
     toggle.style.color = 'var(--gold)';
@@ -2934,7 +2967,7 @@ async function initExamples() {
       const dr = document.getElementById('snipDrawer');
       const open = dr.style.display === 'none';
       dr.style.display = open ? 'block' : 'none';
-      toggle.textContent = `warren snippets (${allSnippets.length}) ${open ? '▴' : '▾'}`;
+      toggle.textContent = `snippets (${allSnippets.length}) ${open ? '▴' : '▾'}`;
       if (open) renderSnipDrawer();
     };
     box.appendChild(toggle);
