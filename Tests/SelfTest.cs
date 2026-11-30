@@ -541,7 +541,7 @@ public static class SelfTest
     public static int Run(string? filter)
     {
         int failed = 0, ran = 0;
-        foreach (var (name, body) in All())
+        foreach (var (name, body) in All().Concat(StaticDeadPatternTests.All()))
         {
             if (filter is not null && !name.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
             ran++;
