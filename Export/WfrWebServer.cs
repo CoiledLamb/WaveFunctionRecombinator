@@ -114,6 +114,9 @@ public static class WfrWebServer
         public bool PeriodicInput { get; set; } = true;
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
+        /// <summary>Wall-rim floor / wall color (-1 = found from the picture).</summary>
+        public int FloorColor { get; set; } = -1;
+        public int WallColor { get; set; } = -1;
         public bool AutoCrop { get; set; } = false;
         public int Iterations { get; set; } = 640;
         public int Rollouts { get; set; } = 8;
@@ -142,6 +145,8 @@ public static class WfrWebServer
         public bool PeriodicInput { get; set; } = true;
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
+        public int FloorColor { get; set; } = -1;
+        public int WallColor { get; set; } = -1;
         public int GenW { get; set; } = 44;
         public int GenH { get; set; } = 30;
         public int Count { get; set; } = 4;
@@ -320,7 +325,7 @@ public static class WfrWebServer
                     width = bmp.Width,
                     height = bmp.Height,
                     pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
-                    palette = bmp.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
+                    palette = PngRenderer.PaletteToJson(bmp.Palette),
                     bgColor = (int)bmp.BackgroundColorIndex
                 });
                 return;
@@ -419,7 +424,7 @@ public static class WfrWebServer
                 if (ok && nextMap is not null && req.OriginalSamplePixels is { Length: > 0 } op && op.Length == samplePx.Length)
                 {
                     var origCodes = WfrCompiler.Collect3x3Codes(op.Select(v => (byte)v).ToArray(), req.Width, req.Height, req.Symmetry, req.PeriodicInput);
-                    novel = WfrCompiler.ComputeNovelPatternMask(nextMap, mw, mh, origCodes).Select(b => b ? 1 : 0).ToArray();
+                    novel = WfrCompiler.ComputeNovelPatternMask(nextMap, mw, mh, origCodes, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray();
                 }
 
                 WriteJson(ctx.Response, 200, new
@@ -447,8 +452,8 @@ public static class WfrWebServer
                 var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, req.ColorCount, req.BgColor, "pixels");
                 int count = Math.Clamp(req.Count, 1, 8);
                 bool isCanyon = req.Profile.Equals("warren", StringComparison.OrdinalIgnoreCase);
-                bool isWallRim = req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase)
-                    || UniversalMetrics.IsWallRimEncoding(pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor);
+                var roles = ColorRoles.Resolve(req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
+                    pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor);
 
                 var model = OverlappingModel3x3.Compile(
                     pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
@@ -494,7 +499,7 @@ public static class WfrWebServer
                         if (ok && sym is not null)
                         {
                             passed++;
-                            samples.Add(new { ok = true, kind = "canyon", label = $"#{i + 1} · {mask.Name}", w = mask.Width, h = mask.Height, rows = BuildCanyonRows(sym, mask, isWallRim) });
+                            samples.Add(new { ok = true, kind = "canyon", label = $"#{i + 1} · {mask.Name}", w = mask.Width, h = mask.Height, rows = CanyonRows.Build(sym, mask, roles) });
                         }
                         else
                         {
@@ -509,7 +514,7 @@ public static class WfrWebServer
                         {
                             passed++;
                             int[]? novel = origCodes is not null
-                                ? WfrCompiler.ComputeNovelPatternMask(sym, gw, gh, origCodes).Select(b => b ? 1 : 0).ToArray()
+                                ? WfrCompiler.ComputeNovelPatternMask(sym, gw, gh, origCodes, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray()
                                 : null;
                             samples.Add(new { ok = true, kind = "indexed", label = $"Roll #{i + 1}", w = gw, h = gh, pixels = sym.Select(b => (int)b).ToArray(), novel });
                         }
@@ -578,6 +583,7 @@ public static class WfrWebServer
                     {
                         bool isCanyonReq = req.Profile.Equals("warren", StringComparison.OrdinalIgnoreCase);
                         HashSet<ulong>? origCodesCache = null;
+                        ColorRoles? liveRoles = null;
                         CanyonMask? previewMask = null;
                         if (isCanyonReq)
                         {
@@ -591,16 +597,16 @@ public static class WfrWebServer
                         var res = RunCompile(req, defaultHostpool, auditRollouts: 0, job.Token, onProgress: snap =>
                         {
                             origCodesCache ??= WfrCompiler.Collect3x3Codes(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Symmetry, req.PeriodicInput);
-                            bool isWallRim = req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase)
-                                || UniversalMetrics.IsWallRimEncoding(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Palette.Length, (byte)req.BgColor);
+                            liveRoles ??= ColorRoles.Resolve(req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
+                                snap.OriginalBitmap, snap.Bw, snap.Bh, req.Palette.Length, (byte)req.BgColor);
 
                             object? MakeLiveSample(byte[]? px, bool withNovel)
                             {
                                 if (px is null) return null;
                                 if (isCanyonReq && previewMask is not null && px.Length == previewMask.Width * previewMask.Height)
-                                    return new { kind = "canyon", w = previewMask.Width, h = previewMask.Height, rows = BuildCanyonRows(px, previewMask, isWallRim) };
+                                    return new { kind = "canyon", w = previewMask.Width, h = previewMask.Height, rows = CanyonRows.Build(px, previewMask, liveRoles.Value) };
                                 int[]? novel = withNovel
-                                    ? WfrCompiler.ComputeNovelPatternMask(px, snap.SampleW, snap.SampleH, origCodesCache).Select(b => b ? 1 : 0).ToArray()
+                                    ? WfrCompiler.ComputeNovelPatternMask(px, snap.SampleW, snap.SampleH, origCodesCache, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray()
                                     : null;
                                 return new { kind = "indexed", w = snap.SampleW, h = snap.SampleH, pixels = px.Select(b => (int)b).ToArray(), novel };
                             }
@@ -758,8 +764,9 @@ public static class WfrWebServer
         {
             var c = palette[i];
             if (c is null || c.Length < 3)
-                throw new InvalidDataException($"Palette entry {i} must be [r, g, b].");
-            result[i] = new PngRenderer.Rgba((byte)Math.Clamp(c[0], 0, 255), (byte)Math.Clamp(c[1], 0, 255), (byte)Math.Clamp(c[2], 0, 255));
+                throw new InvalidDataException($"Palette entry {i} must be [r, g, b] or [r, g, b, a].");
+            byte alpha = c.Length >= 4 ? (byte)Math.Clamp(c[3], 0, 255) : (byte)255;
+            result[i] = new PngRenderer.Rgba((byte)Math.Clamp(c[0], 0, 255), (byte)Math.Clamp(c[1], 0, 255), (byte)Math.Clamp(c[2], 0, 255), alpha);
         }
         return result;
     }
@@ -783,7 +790,9 @@ public static class WfrWebServer
             req.Profile, req.MinSize, req.MaxSize, req.Symmetry, req.GenW, req.GenH,
             periodicInput: req.PeriodicInput,
             periodicOutput: req.PeriodicOutput,
-            groundColor: req.GroundColor);
+            groundColor: req.GroundColor,
+            floorColor: req.FloorColor >= 0 ? req.FloorColor : null,
+            wallColor: req.WallColor >= 0 ? req.WallColor : null);
         return profile with { AutoCropBorder = req.AutoCrop && (req.LockMask is null || !req.LockMask.Any(x => x)) };
     }
 
@@ -831,7 +840,7 @@ public static class WfrWebServer
             profile.Symmetry, profile.PeriodicInput);
 
         bool isCanyon = profile.Mode == "canyon" && res.Canyons is { Length: > 0 };
-        bool isWallRim = profile.FloorColor >= 0 || UniversalMetrics.IsWallRimEncoding(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex);
+        var roles = res.Context?.Roles ?? ColorRoles.Resolve(profile, res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex);
 
         object? beforeSample = null;
         if (res.OriginalEval.SamplePixels.Length > 0)
@@ -839,7 +848,7 @@ public static class WfrWebServer
             if (isCanyon)
             {
                 var m = res.Canyons![0];
-                beforeSample = new { kind = "canyon", w = m.Width, h = m.Height, rows = BuildCanyonRows(res.OriginalEval.SamplePixels[0], m, isWallRim) };
+                beforeSample = new { kind = "canyon", w = m.Width, h = m.Height, rows = CanyonRows.Build(res.OriginalEval.SamplePixels[0], m, roles) };
             }
             else
             {
@@ -874,12 +883,12 @@ public static class WfrWebServer
                             label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : m.Name,
                             w = m.Width,
                             h = m.Height,
-                            rows = BuildCanyonRows(ev.SamplePixels[s], m, isWallRim)
+                            rows = CanyonRows.Build(ev.SamplePixels[s], m, roles)
                         });
                     }
                     else
                     {
-                        var novel = WfrCompiler.ComputeNovelPatternMask(ev.SamplePixels[s], ev.SampleWidth, ev.SampleHeight, origCodes);
+                        var novel = WfrCompiler.ComputeNovelPatternMask(ev.SamplePixels[s], ev.SampleWidth, ev.SampleHeight, origCodes, profile.PeriodicOutput);
                         samples.Add(new
                         {
                             kind = "indexed",
@@ -916,7 +925,9 @@ public static class WfrWebServer
             bw = res.Original.Width,
             bh = res.Original.Height,
             bgColor = (int)res.Original.BackgroundColorIndex,
-            palette = res.Original.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
+            floorColor = roles.Floor,
+            wallColor = roles.Wall,
+            palette = PngRenderer.PaletteToJson(res.Original.Palette),
             original = res.Original.Pixels.Select(b => (int)b).ToArray(),
             lockMask = res.LockMask?.Select(b => b ? 1 : 0).ToArray(),
             origPatterns = res.OriginalEval.PatternCount,
@@ -1003,7 +1014,7 @@ public static class WfrWebServer
                         width = bmp.Width,
                         height = bmp.Height,
                         pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
-                        palette = bmp.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
+                        palette = PngRenderer.PaletteToJson(bmp.Palette),
                         bgColor = (int)bmp.BackgroundColorIndex
                     });
                 }
@@ -1083,7 +1094,7 @@ public static class WfrWebServer
                     width = bmp.Width,
                     height = bmp.Height,
                     pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
-                    palette = bmp.Palette.Select(col => new[] { (int)col.R, (int)col.G, (int)col.B }).ToArray(),
+                    palette = PngRenderer.PaletteToJson(bmp.Palette),
                     bgColor = (int)bmp.BackgroundColorIndex
                 });
             }
@@ -1094,25 +1105,6 @@ public static class WfrWebServer
         }
 
         return list;
-    }
-
-    private static string[] BuildCanyonRows(byte[] sym, CanyonMask mask, bool wallRimMode = false)
-    {
-        var rows = new string[mask.Height];
-        for (int y = 0; y < mask.Height; y++)
-        {
-            var buf = new char[mask.Width];
-            for (int x = 0; x < mask.Width; x++)
-            {
-                int i = y * mask.Width + x;
-                if (mask.Cells[i] == MaskCell.Air) buf[x] = mask.OriginalChars[i];
-                else if (mask.Cells[i] == MaskCell.Shell) buf[x] = mask.OriginalChars[i] == 'X' ? 'X' : '#';
-                else if (wallRimMode) buf[x] = sym[i] == 1 ? '.' : (sym[i] == 2 ? 'X' : '#');
-                else buf[x] = sym[i] == 0 ? '#' : '.';
-            }
-            rows[y] = new string(buf);
-        }
-        return rows;
     }
 
     private static void WriteJson(HttpListenerResponse resp, int status, object data)
@@ -1642,6 +1634,18 @@ public static class WfrWebServer
             <select id="selGround"><option value="-1">none</option></select>
           </div>
           <div class="field">
+            <label for="selBg">background</label>
+            <select id="selBg"></select>
+          </div>
+          <div class="field">
+            <label for="selFloor">floor</label>
+            <select id="selFloor"><option value="-1">auto</option></select>
+          </div>
+          <div class="field">
+            <label for="selWall">wall</label>
+            <select id="selWall"><option value="-1">auto</option></select>
+          </div>
+          <div class="field">
             <label for="inRollouts">rollouts per candidate</label>
             <input type="number" id="inRollouts" value="8" min="4" max="20">
           </div>
@@ -1777,17 +1781,47 @@ function cellInk(r, g, b) {
   const dark = (L + 0.05) / 0.0505, light = 1.05 / (L + 0.05);
   return dark >= light ? '#010507' : '#ffffff';
 }
+// Transparent palette entries draw as a checkerboard in two of the theme's own blues, so they
+// read as "empty" instead of black. One shared pattern, aligned to each canvas's origin.
+let checkerFill = null;
+function checker() {
+  if (!checkerFill) {
+    const css = getComputedStyle(document.documentElement);
+    const c = document.createElement('canvas');
+    c.width = c.height = 8;
+    const x = c.getContext('2d');
+    x.fillStyle = css.getPropertyValue('--bg').trim() || '#040b10';
+    x.fillRect(0, 0, 8, 8);
+    x.fillStyle = css.getPropertyValue('--deep-navy').trim() || '#05223d';
+    x.fillRect(0, 0, 4, 4); x.fillRect(4, 4, 4, 4);
+    checkerFill = x.createPattern(c, 'repeat');
+  }
+  return checkerFill;
+}
 function rgb(pal, idx) {
+  const o = pal && pal[idx];
+  if (o && o.length > 3 && o[3] < 128) return checker();
   const dp = displayPalette(pal);
   const c = (dp && dp[idx]) || [255, 0, 255];
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
+function colorLabel(c, i) {
+  return c.length > 3 && c[3] < 128 ? `color ${i} (transparent)` : `color ${i} (rgb ${c[0]},${c[1]},${c[2]})`;
+}
+document.getElementById('selBg').addEventListener('change', e => { if (currentBmp) currentBmp.bgColor = Number(e.target.value); });
+
 function loadBitmapIntoEditor(b) {
   currentBmp = b;
   lockMask = new Array(b.width * b.height).fill(false);
   const selG = document.getElementById('selGround');
-  selG.innerHTML = '<option value="-1">none</option>' + b.palette.map((c, i) => `<option value="${i}">color ${i} (rgb ${c[0]},${c[1]},${c[2]})</option>`).join('');
+  const colorOpts = b.palette.map((c, i) => `<option value="${i}">${colorLabel(c, i)}</option>`).join('');
+  selG.innerHTML = '<option value="-1">none</option>' + colorOpts;
+  const selBg = document.getElementById('selBg');
+  selBg.innerHTML = colorOpts;
+  selBg.value = String(b.bgColor ?? 0);
+  document.getElementById('selFloor').innerHTML = '<option value="-1">auto</option>' + colorOpts;
+  document.getElementById('selWall').innerHTML = '<option value="-1">auto</option>' + colorOpts;
   if (b.recommendedProfile) document.getElementById('selProfile').value = b.recommendedProfile;
   if (b.recommendedSym) document.getElementById('selSym').value = String(b.recommendedSym);
   if (b.recommendedGround !== undefined) selG.value = String(b.recommendedGround);
@@ -2194,6 +2228,8 @@ document.getElementById('btnRun').onclick = async () => {
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
       groundColor: Number(document.getElementById('selGround').value),
+      floorColor: Number(document.getElementById('selFloor').value),
+      wallColor: Number(document.getElementById('selWall').value),
       autoCrop: document.getElementById('chkCrop').checked,
       iterations: Number(document.getElementById('inIters').value),
       rollouts: Number(document.getElementById('inRollouts').value),
@@ -2592,7 +2628,7 @@ function downloadIndexedPng(pixels, palette, w, h, filename) {
     img.data[i * 4] = col[0];
     img.data[i * 4 + 1] = col[1];
     img.data[i * 4 + 2] = col[2];
-    img.data[i * 4 + 3] = 255;
+    img.data[i * 4 + 3] = col.length > 3 ? col[3] : 255;
   }
   ctx.putImageData(img, 0, 0);
   const a = document.createElement('a');
@@ -2687,6 +2723,8 @@ async function runReroll(useSolved) {
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
       groundColor: Number(document.getElementById('selGround').value),
+      floorColor: lastResult.floorColor ?? -1,
+      wallColor: lastResult.wallColor ?? -1,
       genW: Number(document.getElementById('inGenW').value),
       genH: Number(document.getElementById('inGenH').value),
       count: 4,
@@ -2780,13 +2818,19 @@ document.getElementById('btnWatchCollapse').onclick = async () => {
     cv.width = data.w * px;
     cv.height = data.h * px;
     const ctx = cv.getContext('2d');
+    // A cell that ends transparent draws as the checkerboard once its frame color is the transparent
+    // entry's own color, i.e. once it has collapsed there (the frames only carry rgb, no alpha).
+    const tracePal = payload.palette; // the colors the frames were drawn in
+    const isClear = s => { const c = lastResult.palette[s]; return !!c && c.length > 3 && c[3] < 128; };
     let fi = 0;
     traceTimer = setInterval(() => {
       const rgbArr = frames[fi];
       for (let y = 0; y < data.h; y++) {
         for (let x = 0; x < data.w; x++) {
           const o = (y * data.w + x) * 3;
-          ctx.fillStyle = `rgb(${rgbArr[o]},${rgbArr[o+1]},${rgbArr[o+2]})`;
+          const fin = data.finalPixels[y * data.w + x];
+          const clear = isClear(fin) && rgbArr[o] === tracePal[fin][0] && rgbArr[o+1] === tracePal[fin][1] && rgbArr[o+2] === tracePal[fin][2];
+          ctx.fillStyle = clear ? checker() : `rgb(${rgbArr[o]},${rgbArr[o+1]},${rgbArr[o+2]})`;
           ctx.fillRect(x * px, y * px, px, px);
         }
       }

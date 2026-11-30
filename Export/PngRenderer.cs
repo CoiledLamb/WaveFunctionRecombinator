@@ -28,6 +28,10 @@ public static class PngRenderer
             A);
     }
 
+    /// <summary>A palette as JSON-ready [r, g, b, a] arrays, so pages can export the exact colors, alpha included.</summary>
+    public static int[][] PaletteToJson(Rgba[] palette)
+        => palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B, (int)c.A }).ToArray();
+
     public sealed class PixelCanvas
     {
         public int Width { get; }

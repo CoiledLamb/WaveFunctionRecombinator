@@ -13,8 +13,8 @@ public sealed record IndexedBitmap(
     int Width,
     int Height,
     byte[] Pixels,               // values in 0..Palette.Length-1
-    PngRenderer.Rgba[] Palette,  // sorted darkest -> brightest (index 0 = background by default)
-    byte BackgroundColorIndex = 0
+    PngRenderer.Rgba[] Palette,  // sorted darkest -> brightest (a transparent entry sorts first); roles never depend on this order
+    byte BackgroundColorIndex = 0  // detected from the border pixels, not assumed to be 0
 );
 
 /// <summary>
@@ -251,7 +251,8 @@ public static class PngDecoder
 
     /// <summary>
     /// Loads ANY 2..16 color PNG into an IndexedBitmap, preserving its exact RGB palette
-    /// (sorted by luminance so index 0 is darkest / background by convention).
+    /// (sorted by luminance for a stable order). Pixels with alpha below 128 become one transparent
+    /// entry, (0,0,0,0), kept apart from opaque black. The background is the most common border color.
     /// </summary>
     public static IndexedBitmap LoadIndexedPng(string path, bool autoCropBorder = true, int maxColors = 16)
         => IndexDecoded(LoadPng(path), Path.GetFileNameWithoutExtension(path), path, autoCropBorder, maxColors);
@@ -270,7 +271,7 @@ public static class PngDecoder
         {
             byte a = rgba[i * 4 + 3];
             var col = a < 128
-                ? new PngRenderer.Rgba(0, 0, 0, 255)
+                ? Transparent
                 : new PngRenderer.Rgba(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], 255);
             rawColors[i] = col;
             colorCounts.TryGetValue(col, out int cnt);
@@ -283,6 +284,7 @@ public static class PngDecoder
             .Take(maxColors)
             .Select(kv => kv.Key)
             .OrderBy(c => 0.299 * c.R + 0.587 * c.G + 0.114 * c.B) // darkest -> brightest
+            .ThenBy(c => c.A)                                     // transparent before opaque black
             .ToArray();
 
         if (topPalette.Length < 2)
@@ -306,7 +308,8 @@ public static class PngDecoder
                     int dr = col.R - topPalette[p].R;
                     int dg = col.G - topPalette[p].G;
                     int db = col.B - topPalette[p].B;
-                    int dist = dr * dr + dg * dg + db * db;
+                    int da = col.A - topPalette[p].A;
+                    int dist = dr * dr + dg * dg + db * db + da * da;
                     if (dist < bestDist) { bestDist = dist; bestIdx = (byte)p; }
                 }
                 idx = bestIdx;
@@ -326,6 +329,9 @@ public static class PngDecoder
         var bmp = new IndexedBitmap(name, w, h, pixels, topPalette, bgIdx);
         return autoCropBorder ? AutoCropBorder(bmp, margin: 1) : bmp;
     }
+
+    /// <summary>The single palette entry every transparent (alpha &lt; 128) pixel maps to.</summary>
+    public static readonly PngRenderer.Rgba Transparent = new(0, 0, 0, 0);
 
     public static IndexedBitmap LoadIndexedFromSymbolGrid(SymbolGrid grid, bool autoCropBorder = false)
     {
@@ -390,9 +396,10 @@ public static class PngDecoder
         return bmp with { Width = nw, Height = nh, Pixels = cropped };
     }
 
-    public static void SaveIndexedPng(byte[] pixels, int w, int h, PngRenderer.Rgba[] palette, string path)
+    /// <summary>Writes a 1:1 PNG in the exact palette, alpha included.</summary>
+    public static void SaveIndexedPng(byte[] pixels, int w, int h, PngRenderer.Rgba[] palette, string path, byte bgColor = 0)
     {
-        var canvas = new PngRenderer.PixelCanvas(w, h, palette[0]);
+        var canvas = new PngRenderer.PixelCanvas(w, h, palette[bgColor < palette.Length ? bgColor : 0]);
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
                 canvas.SetPixel(x, y, palette[pixels[y * w + x]]);

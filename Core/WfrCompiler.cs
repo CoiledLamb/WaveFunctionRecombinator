@@ -94,7 +94,11 @@ public sealed record EvalContext(
     double[] TargetHist,
     ProfileTargetConfig Profile,
     CanyonMask[]? Canyons,
-    bool WallRim);
+    ColorRoles Roles)
+{
+    /// <summary>True when the bitmap is read with wall-rim semantics (a floor color is known).</summary>
+    public bool WallRim => Roles.WallRim;
+}
 
 /// <summary>
 /// General-purpose WFR (Wave Function Recombination) Bitmap Compiler.
@@ -121,6 +125,13 @@ public static class WfrCompiler
         // frees the cores within one batch instead of finishing the whole search.
         var po = new ParallelOptions { CancellationToken = cancellationToken };
         cancellationToken.ThrowIfCancellationRequested();
+        if (profile.BgColor >= 0)
+        {
+            if (profile.BgColor >= inputBitmap.Palette.Length)
+                throw new ArgumentException($"The background color {profile.BgColor} is not one of the {inputBitmap.Palette.Length} colors (0..{inputBitmap.Palette.Length - 1}).");
+            inputBitmap = inputBitmap with { BackgroundColorIndex = (byte)profile.BgColor };
+        }
+
         // Only auto-crop if no explicit lock mask was provided (so mask coordinates stay 1:1 aligned!)
         var subject = (profile.AutoCropBorder && lockMask is null)
             ? PngDecoder.AutoCropBorder(inputBitmap, margin: 1)
@@ -139,15 +150,19 @@ public static class WfrCompiler
             throw new ArgumentException($"Lock mask size ({lockMask.Length}) must match bitmap size ({bw}x{bh} = {bw * bh}).");
 
         int lockedCount = lockMask?.Count(b => b) ?? 0;
-        var targetMotifs = UniversalMetrics.Extract2x2Motifs(orig, bw, bh, periodic: profile.PeriodicInput);
+        var targetMotifs = UniversalMetrics.Extract2x2Motifs(orig, bw, bh, periodic: profile.PeriodicInput, symmetry: profile.Symmetry);
         var targetHist = UniversalMetrics.ExtractColorHistogram(orig, kColors);
 
         bool isCanyon = profile.Mode == "canyon" && canyons is { Length: > 0 };
-        bool isWallRim = profile.FloorColor >= 0 || UniversalMetrics.IsWallRimEncoding(orig, bw, bh, kColors, bg);
+        // Floor and wall come from explicit settings or the picture's shape, never from palette order.
+        var roles = ColorRoles.Resolve(profile, orig, bw, bh, kColors, bg);
+        if (profile.WallRim || profile.FloorColor >= 0)
+            profile = profile with { FloorColor = roles.Floor, WallColor = roles.Wall };
+        bool isWallRim = roles.WallRim;
         var origModel = OverlappingModel3x3.Compile(orig, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
         int origPatterns = origModel?.PatternCount ?? 300;
 
-        var ctx = new EvalContext(orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, canyons, isWallRim);
+        var ctx = new EvalContext(orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, canyons, roles);
         long totalCollapses = 0;
 
         var baseWs = new OverlappingWorkspace();
@@ -269,13 +284,13 @@ public static class WfrCompiler
                 if (batchIdx == 0 || filled.Count == 0 || mrng.NextDouble() < 0.12)
                 {
                     int ops = 1 + mrng.NextInt(batchIdx == 0 ? 8 : 4);
-                    candidates[i] = MutateGeneral(orig, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng);
+                    candidates[i] = MutateGeneral(orig, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.WallColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng);
                 }
                 else
                 {
                     var parent = filled[mrng.NextInt(filled.Count)];
                     int ops = 1 + mrng.NextInt(4);
-                    candidates[i] = MutateGeneral(parent.Pixels, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng);
+                    candidates[i] = MutateGeneral(parent.Pixels, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.WallColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng);
                 }
             }
 
@@ -416,7 +431,7 @@ public static class WfrCompiler
                         {
                             if (OverlappingWfcSolver.SolveInCanyon(model, mask, ref rng, ws, out byte[] sym, copyOutput: true))
                             {
-                                var st = UniversalMetrics.AnalyzeCanyonWarren(sym, mask, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, wallRimMode: isWallRim);
+                                var st = UniversalMetrics.AnalyzeCanyonWarren(sym, mask, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, wallRimMode: isWallRim, floorColor: roles.Floor);
                                 samples.Add(sym);
                                 labels.Add($"{mask.Name} | playable {st.PlayableCoveragePct:F0}% (raw {st.FgCoveragePct:F0}%) | {st.ClustersInRange:F0} rooms | conn {st.ConnectivityPct:F0}%");
                                 break;
@@ -433,8 +448,8 @@ public static class WfrCompiler
                         if (OverlappingWfcSolver.SolveOpen(model, swW, swH, ref rng, ws, out byte[] sym, periodic: profile.PeriodicOutput, copyOutput: true, groundColor: profile.GroundColor))
                         {
                             var st = profile.FloorColor >= 0 && profile.FloorColor < kColors
-                                ? UniversalMetrics.AnalyzeDungeonOpen(sym, swW, swH, kColors, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs)
-                                : UniversalMetrics.AnalyzeOpen(sym, swW, swH, kColors, bg, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs);
+                                ? UniversalMetrics.AnalyzeDungeonOpen(sym, swW, swH, kColors, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry)
+                                : UniversalMetrics.AnalyzeOpen(sym, swW, swH, kColors, bg, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry);
                             double sVal = st.ConnectivityPct * 0.4 + st.ClustersInRange * 3.0 + st.MotifFidelity * 20.0;
                             string lbl = profile.FloorColor >= 0
                                 ? $"Median Dungeon | floor {st.PlayableCoveragePct:F0}% | {st.ClustersInRange:F0} rooms | conn {st.ConnectivityPct:F0}%"
@@ -686,18 +701,27 @@ public static class WfrCompiler
         return set;
     }
 
-    public static bool[] ComputeNovelPatternMask(byte[] pixels, int w, int h, HashSet<ulong> origCodes)
+    /// <summary>
+    /// Marks every cell whose 3x3 neighborhood is not among <paramref name="origCodes"/>. On a periodic
+    /// output the neighborhoods wrap, so border cells are checked too; otherwise the 1-cell border is skipped.
+    /// </summary>
+    public static bool[] ComputeNovelPatternMask(byte[] pixels, int w, int h, HashSet<ulong> origCodes, bool periodic = false)
     {
         var mask = new bool[w * h];
         Span<byte> p = stackalloc byte[9];
-        for (int y = 1; y < h - 1; y++)
+        int y0 = periodic ? 0 : 1, y1 = periodic ? h : h - 1;
+        int x0 = periodic ? 0 : 1, x1 = periodic ? w : w - 1;
+        for (int y = y0; y < y1; y++)
         {
-            for (int x = 1; x < w - 1; x++)
+            for (int x = x0; x < x1; x++)
             {
                 int k = 0;
                 for (int dy = -1; dy <= 1; dy++)
+                {
+                    int yy = (y + dy + h) % h;
                     for (int dx = -1; dx <= 1; dx++)
-                        p[k++] = pixels[(y + dy) * w + (x + dx)];
+                        p[k++] = pixels[yy * w + (x + dx + w) % w];
+                }
                 ulong code = 0;
                 for (int i = 0; i < 9; i++) code = (code << 4) | (byte)(p[i] & 0xF);
                 if (!origCodes.Contains(code))
@@ -752,15 +776,15 @@ public static class WfrCompiler
                 var mask = canyons![r % canyons.Length];
                 ok = OverlappingWfcSolver.SolveInCanyon(model, mask, ref rng, ws, out sym, copyOutput: captureMedianSample);
                 if (!ok) continue;
-                m = UniversalMetrics.AnalyzeCanyonWarren(sym, mask, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, wallRimMode: wallRimMode);
+                m = UniversalMetrics.AnalyzeCanyonWarren(sym, mask, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, wallRimMode: wallRimMode, floorColor: ctx.Roles.Floor);
             }
             else
             {
                 ok = OverlappingWfcSolver.SolveOpen(model, genW, genH, ref rng, ws, out sym, periodic: profile.PeriodicOutput, copyOutput: captureMedianSample, groundColor: profile.GroundColor);
                 if (!ok) continue;
                 m = profile.FloorColor >= 0 && profile.FloorColor < colorCount
-                    ? UniversalMetrics.AnalyzeDungeonOpen(sym, genW, genH, colorCount, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs)
-                    : UniversalMetrics.AnalyzeOpen(sym, genW, genH, colorCount, bg, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs);
+                    ? UniversalMetrics.AnalyzeDungeonOpen(sym, genW, genH, colorCount, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry)
+                    : UniversalMetrics.AnalyzeOpen(sym, genW, genH, colorCount, bg, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry);
             }
 
             successes++;
@@ -867,6 +891,7 @@ public static class WfrCompiler
         int kColors,
         byte bg,
         int floorColor,
+        int wallColor,
         bool keepSolidBorder,
         int ops,
         int? maxDiffs,
@@ -900,7 +925,9 @@ public static class WfrCompiler
             {
                 // Wall-rim structural move: punch an interior doorway OR sprout a walled 2-3 tile corridor stub
                 byte fl = (byte)floorColor;
-                byte wall = (byte)(kColors - 1 == floorColor ? 1 : kColors - 1);
+                byte wall = wallColor >= 0 && wallColor < kColors && wallColor != floorColor
+                    ? (byte)wallColor
+                    : (byte)(kColors - 1 == floorColor ? 1 : kColors - 1);
                 for (int tries = 0; tries < 14; tries++)
                 {
                     int wx = minX + 1 + rng.NextInt(Math.Max(1, maxX - minX - 2));
