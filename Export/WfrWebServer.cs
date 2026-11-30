@@ -256,7 +256,7 @@ public static class WfrWebServer
                 }
                 sw.Stop();
                 if (!ok || frames is null || finalSym is null)
-                    throw new InvalidOperationException("Collapse trace hit contradictions on 6 attempts.");
+                    throw new InvalidOperationException("Collapse trace failed: contradiction on all 6 attempts.");
 
                 WriteJson(ctx.Response, 200, new
                 {
@@ -928,7 +928,7 @@ public static class WfrWebServer
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WFR Studio — Wave Function Recombination</title>
+<title>WFR Studio</title>
 <link rel="icon" type="image/png" href="/assets/favicon.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <style>
@@ -1331,14 +1331,14 @@ public static class WfrWebServer
     </div>
   </div>
   <div id="topActions" style="display:flex;gap:8px;align-items:center">
-    <button id="btnMotion" class="top-ctrl is-on" title="Background motion: On" aria-label="Toggle background motion">
+    <button id="btnMotion" class="top-ctrl is-on" title="Background Motion: On" aria-label="Toggle background motion">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="M2 8.5c2.2-2.2 4.8-2.2 7 0s4.8 2.2 7 0 4-2.2 6 0"/>
         <path d="M2 15.5c2.2-2.2 4.8-2.2 7 0s4.8 2.2 7 0 4-2.2 6 0"/>
         <line class="slash" x1="4" y1="20" x2="20" y2="4" stroke="currentColor" stroke-width="2"/>
       </svg>
     </button>
-    <label id="lblNovel" class="top-ctrl is-on" title="Highlight unlocked 3×3 patterns (On)" aria-label="Highlight unlocked 3x3 patterns">
+    <label id="lblNovel" class="top-ctrl is-on" title="Highlight New 3×3 Patterns: On" aria-label="Highlight new 3x3 patterns">
       <input type="checkbox" id="chkNovel" checked>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
         <rect x="3" y="3" width="5" height="5" rx="0.8"/>
@@ -1352,7 +1352,7 @@ public static class WfrWebServer
         <rect x="16" y="16" width="5" height="5" rx="0.8"/>
       </svg>
     </label>
-    <button id="btnNewBg" class="top-ctrl" title="New background" aria-label="Generate a new background">
+    <button id="btnNewBg" class="top-ctrl" title="New Background" aria-label="New background">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1"/>
         <path d="M20.5 3.5v5h-5"/>
@@ -1366,7 +1366,7 @@ public static class WfrWebServer
     <div class="card">
       <h2>1. Sample</h2>
       <div class="dropzone" id="dropzone">
-        Drop a 2–16 color PNG here, or click to browse
+        Drop a PNG (2-16 colors) or click to browse
         <input type="file" id="fileInput" accept="image/png" aria-label="Sample PNG file" style="display:none">
       </div>
       <div class="examples" id="examples"></div>
@@ -1377,7 +1377,7 @@ public static class WfrWebServer
           <button id="btnPackSnips" disabled style="padding:4px 8px;font-size:0.72rem;border-color:var(--ivory);color:var(--ivory)">Combine Selected (0)</button>
           <button id="btnStarterMix" style="padding:4px 8px;font-size:0.72rem">Starter Mix (4)</button>
           <button id="btnClearSnips" style="padding:4px 8px;font-size:0.72rem">Clear</button>
-          <span style="font-family:var(--mono);font-size:0.64rem">Click to load, <b>+</b> to multi-pack</span>
+          <span style="font-family:var(--mono);font-size:0.64rem">Click to load, <b>+</b> to combine</span>
         </div>
         <div class="snip-grid" id="snipGrid"></div>
       </div>
@@ -1386,9 +1386,9 @@ public static class WfrWebServer
         <canvas id="lockCanvas"></canvas>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:8px">
-        <span class="hint" id="lockInfo">Click/drag pixels to lock (cyan)</span>
+        <span class="hint" id="lockInfo">Click or drag to lock pixels</span>
         <div style="display:flex;gap:5px;flex-shrink:0">
-          <button id="btnSaveInput" class="save-btn" title="Save the input sample as a 1:1 PNG" aria-label="Save input sample PNG"></button>
+          <button id="btnSaveInput" class="save-btn" title="Save Sample (1:1 PNG)" aria-label="Save input sample PNG"></button>
           <button id="btnClearLock" style="padding:3px 9px;font-size:0.72rem">Clear Locks</button>
         </div>
       </div>
@@ -1400,20 +1400,20 @@ public static class WfrWebServer
         <div class="field wide">
           <label for="selProfile">Profile</label>
           <select id="selProfile">
-            <option value="repair">repair (universal fixer)</option>
-            <option value="clusters">clusters (islands / ruins)</option>
-            <option value="network">network (roads / webs)</option>
-            <option value="dungeon">dungeon (wall-rim rooms & corridors)</option>
-            <option value="warren">warren (Qud canyons)</option>
+            <option value="repair">Repair: general fixes</option>
+            <option value="clusters">Clusters: islands, ruins</option>
+            <option value="network">Network: roads, webs</option>
+            <option value="dungeon">Dungeon: rooms, corridors</option>
+            <option value="warren">Warren: Qud canyons</option>
           </select>
         </div>
         <div class="field wide">
           <label for="selSym">Symmetry</label>
           <select id="selSym">
-            <option value="8" selected>8 (rotations + flips)</option>
-            <option value="4">4 (90° rotations)</option>
-            <option value="2">2 (horizontal flip)</option>
-            <option value="1">1 (none / exact)</option>
+            <option value="8" selected>8: rotations and flips</option>
+            <option value="4">4: 90° rotations</option>
+            <option value="2">2: horizontal flip</option>
+            <option value="1">1: none</option>
           </select>
         </div>
         <div class="field">
@@ -1421,36 +1421,36 @@ public static class WfrWebServer
           <input type="number" id="inIters" value="__DEFAULT_ITERS__" min="64" max="4000" step="64">
         </div>
         <div class="field">
-          <label for="inMaxDiffs">Max Pixel Diffs (0=any)</label>
+          <label for="inMaxDiffs">Max Pixel Edits (0 = No Limit)</label>
           <input type="number" id="inMaxDiffs" value="0" min="0" max="200">
         </div>
       </div>
 
       <details class="adv">
-        <summary>Advanced settings</summary>
+        <summary>Advanced Settings</summary>
         <div class="form-grid">
           <div class="field">
             <label for="selGround">Ground Row Pin</label>
             <select id="selGround"><option value="-1">None</option></select>
           </div>
           <div class="field">
-            <label for="inRollouts">Rollouts / Candidate</label>
+            <label for="inRollouts">Rollouts per Candidate</label>
             <input type="number" id="inRollouts" value="8" min="4" max="20">
           </div>
           <div class="field">
-            <label for="inMinSize">Min Cluster / Room</label>
+            <label for="inMinSize">Min Cluster/Room Size</label>
             <input type="number" id="inMinSize" value="9" min="2" max="200">
           </div>
           <div class="field">
-            <label for="inMaxSize">Max Cluster / Room</label>
+            <label for="inMaxSize">Max Cluster/Room Size</label>
             <input type="number" id="inMaxSize" value="45" min="4" max="400">
           </div>
           <div class="field">
-            <label for="inGenW">Gen Width</label>
+            <label for="inGenW">Output Width</label>
             <input type="number" id="inGenW" value="44" min="16" max="96">
           </div>
           <div class="field">
-            <label for="inGenH">Gen Height</label>
+            <label for="inGenH">Output Height</label>
             <input type="number" id="inGenH" value="30" min="12" max="64">
           </div>
         </div>
@@ -1475,7 +1475,7 @@ public static class WfrWebServer
   <div class="card">
     <h2 id="resTitle">3. Results</h2>
     <div id="emptyPrompt" class="empty-state">
-      Pick a sample, paint optional locks, and hit <b>Compile</b>.
+      No results yet. Load a sample and click <b>Compile</b>.
     </div>
     <div class="res-grid fit" id="resGrid" style="display:none">
       <div class="res-left">
@@ -1487,7 +1487,7 @@ public static class WfrWebServer
         <div class="pane-sub" id="metrics" aria-live="polite"></div>
         <div class="mini-pair">
           <div class="pane"><div class="pane-head"><div class="pane-title">Original</div></div><canvas id="cOrigSmall"></canvas></div>
-          <div class="pane"><div class="pane-head"><div class="pane-title" id="selSmallTitle">Solved</div><button id="btnDownload" class="save-btn" disabled title="Save the solved sample as a 1:1 PNG" aria-label="Save solved sample PNG"></button></div><canvas id="cSelSmall"></canvas></div>
+          <div class="pane"><div class="pane-head"><div class="pane-title" id="selSmallTitle">Solved</div><button id="btnDownload" class="save-btn" disabled title="Save Solved Sample (1:1 PNG)" aria-label="Save solved sample PNG"></button></div><canvas id="cSelSmall"></canvas></div>
         </div>
       </div>
 
@@ -1499,22 +1499,22 @@ public static class WfrWebServer
             <div class="pane-sub" id="beforeSub"></div>
           </div>
           <div class="pane">
-            <div class="pane-head"><div class="pane-title" id="afterTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">After (Solved)</div><button id="btnDownloadAfter" class="save-btn" disabled title="Save this generated map as a 1:1 PNG" aria-label="Save generated map PNG"></button></div>
+            <div class="pane-head"><div class="pane-title" id="afterTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">After (Solved)</div><button id="btnDownloadAfter" class="save-btn" disabled title="Save Map (1:1 PNG)" aria-label="Save generated map PNG"></button></div>
             <canvas id="cAfter" style="width:100%;height:auto"></canvas>
             <div class="pane-sub" id="afterSub"></div>
           </div>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px;flex-wrap:wrap">
-          <button id="btnWatchCollapse" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Play the collapse back step by step">▶ Watch Collapse</button>
-          <button id="btnLivingMorph" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Re-solves random patches of the map in a loop">∞ Living Morph</button>
+          <button id="btnWatchCollapse" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Replay the collapse step by step">Watch Collapse</button>
+          <button id="btnLivingMorph" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Re-solve random patches of the map in a loop">Morph</button>
         </div>
 
         <div class="pane" style="margin-top:12px">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-            <div class="pane-title" id="rerollTitle" style="margin:0;flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Consistency check</div>
+            <div class="pane-title" id="rerollTitle" style="margin:0;flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Rerolls</div>
             <div style="display:flex;gap:6px">
-              <button id="btnRerollSolved" disabled style="padding:4px 10px;font-size:0.74rem" title="Roll 4 fresh seeds from the solved bitmap">↻ Roll solved</button>
-              <button id="btnRerollOrig" disabled style="padding:4px 10px;font-size:0.74rem" title="Roll 4 fresh seeds from your original bitmap">↻ Roll original</button>
+              <button id="btnRerollSolved" disabled style="padding:4px 10px;font-size:0.74rem" title="Run 4 new seeds from the solved sample">Roll Solved</button>
+              <button id="btnRerollOrig" disabled style="padding:4px 10px;font-size:0.74rem" title="Run 4 new seeds from the original sample">Roll Original</button>
             </div>
           </div>
           <div id="rerollGrid" class="ba-grid" style="margin-top:0"></div>
@@ -1550,7 +1550,7 @@ function setStatus(msg, isError) {
   el.classList.toggle('is-error', !!isError);
 }
 function friendlyError(err) {
-  if (err instanceof TypeError) return "Error: can't reach the WFR server. Is it still running?";
+  if (err instanceof TypeError) return "Error: Can't connect to the WFR server.";
   return 'Error: ' + err.message;
 }
 // Pick whichever ink (dark or light) has the higher WCAG contrast on a heatmap cell.
@@ -1596,7 +1596,7 @@ function clearResultsForRun() {
     document.getElementById(id).textContent = '';
   const rt = document.getElementById('rerollTitle');
   rt.classList.remove('is-error');
-  rt.textContent = 'Consistency check';
+  rt.textContent = 'Rerolls';
   for (const id of ['btnRerollSolved', 'btnRerollOrig', 'btnDownloadAfter', 'btnDownload', 'btnWatchCollapse', 'btnLivingMorph'])
     document.getElementById(id).disabled = true;
   document.getElementById('resGrid').classList.add('stale');
@@ -1673,7 +1673,7 @@ dz.ondrop = e => { e.preventDefault(); dz.classList.remove('drag'); if (e.dataTr
 fi.onchange = () => { if (fi.files[0]) uploadPng(fi.files[0]); };
 
 async function uploadPng(file) {
-  setStatus(`Decoding ${file.name}...`);
+  setStatus(`Loading ${file.name}...`);
   const resp = await fetch(`/api/decode-png?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
   const data = await resp.json();
   if (data.error) { setStatus('Error: ' + data.error, true); return; }
@@ -1712,7 +1712,7 @@ function renderSnipDrawer() {
     const item = document.createElement('div');
     const isPicked = pickedSnips.has(s.name);
     item.className = 'snip-item' + (isPicked ? ' picked' : '');
-    item.title = `${s.name} (${s.width}×${s.height}) — Click to load, or click + to combine multiple`;
+    item.title = `${s.name} (${s.width}×${s.height}). Click to load, + to combine.`;
 
     const cv = document.createElement('canvas');
     const sc = 3;
@@ -1749,7 +1749,7 @@ function renderSnipDrawer() {
         renderSnipDrawer();
       } else {
         loadBitmapIntoEditor(s);
-        setStatus(`Loaded snippet ${s.name} (${s.width}×${s.height}) with dungeon profile.`);
+        setStatus(`Loaded ${s.name} (${s.width}×${s.height}). Profile set to Dungeon.`);
       }
     };
     gridEl.appendChild(item);
@@ -1807,7 +1807,7 @@ function packSnippets(snips, packName) {
     bgColor: 0
   };
   loadBitmapIntoEditor(composite);
-  setStatus(`Packed ${snips.length} snippets into ${outW}×${outH} composite (${composite.name}). Ready to compile.`);
+  setStatus(`Combined ${snips.length} snippets into ${composite.name} (${outW}×${outH}).`);
 }
 
 document.getElementById('btnPackSnips').onclick = () => {
@@ -1875,9 +1875,9 @@ function renderLiveProgress(p) {
   document.getElementById('progFill').style.width = pct + '%';
 
   const phaseTxt = p.phase === 'baseline'
-    ? 'Baseline evaluated, evolving…'
+    ? 'Baseline done. Evolving...'
     : p.phase === 'previews'
-      ? `Rendering previews for ${p.filled} elites…`
+      ? `Rendering ${p.filled} previews...`
       : `Evolving ${p.evaluated}/${p.total}, ${p.filled} elites, best ${p.bestFit} (${p.cps} collapses/s)`;
   setStatus(phaseTxt);
   document.getElementById('resGrid').classList.remove('stale');
@@ -1918,16 +1918,16 @@ function renderLiveProgress(p) {
   }
   if (p.bestBitmap) {
     drawMiniBmp(document.getElementById('cSelSmall'), p.bestBitmap, p.original, locks, currentBmp.palette, p.bw, p.bh);
-    document.getElementById('selSmallTitle').textContent = `Live Best (${p.bestDiffs} px edited, ${p.bestPatterns} patterns)`;
+    document.getElementById('selSmallTitle').textContent = `Best So Far (${p.bestDiffs} px edited, ${p.bestPatterns} patterns)`;
   }
   if (p.liveBefore) {
-    document.getElementById('beforeTitle').textContent = 'Before (Original Sample)';
+    document.getElementById('beforeTitle').textContent = 'Before (Original)';
     document.getElementById('beforeSub').textContent = '';
     document.getElementById('afterSub').textContent = '';
     drawMapCanvas(document.getElementById('cBefore'), p.liveBefore, currentBmp.palette, false);
   }
   if (p.liveSample) {
-    document.getElementById('afterTitle').textContent = `After (live best, fit ${p.bestFit}, ${p.bestDiffs} px edited)`;
+    document.getElementById('afterTitle').textContent = `After (Best So Far, ${p.bestDiffs} px edited)`;
     drawMapCanvas(document.getElementById('cAfter'), p.liveSample, currentBmp.palette, document.getElementById('chkNovel').checked);
   }
 }
@@ -1943,7 +1943,7 @@ document.getElementById('btnRun').onclick = async () => {
   progFill.style.width = '3%';
   wfcBg.setCompiling(true);
   clearResultsForRun();
-  setStatus('Starting…');
+  setStatus('Starting...');
   try {
     const payload = {
       name: currentBmp.name,
@@ -2216,10 +2216,10 @@ function renderSelectedCell() {
     return `<span>${l.toLowerCase()}</span><span>${OM[k]}${u}</span><b${worse ? ' class="is-error"' : ''}>${SM[k]}${u}${worse ? ' (worse)' : ''}</b>`;
   });
   document.getElementById('metrics').innerHTML =
-    `Selected tile: fitness <b title="${selCell.fitness}">${Math.round(selCell.fitness)}</b>, <b>${selCell.diffs}</b> px edited` +
+    `Selected: fitness <b title="${selCell.fitness}">${Math.round(selCell.fitness)}</b>, <b>${selCell.diffs}</b> px edited` +
     (rows.length
       ? `<div class="readout"><span></span><span class="rh">was</span><span class="rh">now</span>${rows.join('')}</div>`
-      : `<span class="shown">scores match the original</span>`);
+      : `<span class="shown">no score changes</span>`);
 
   // Both captions carry the same averaged numbers; the single map on screen is labelled as one roll.
   const capFor = (m, pass) => {
@@ -2229,11 +2229,11 @@ function renderSelectedCell() {
     return 'Average: ' + bits.join(', ');
   };
   const rawAfterLbl = (selCell.samples[0]?.label || '').replace(/^Median (Dungeon|Collapse) \| /i, '').replace(/ \| /g, ', ');
-  document.getElementById('beforeTitle').textContent = 'Before (original)';
-  document.getElementById('afterTitle').textContent = `After (solved, ${selCell.diffs} px edited)`;
-  document.getElementById('beforeSub').innerHTML = capFor(OM, D.origSuccessPct) + '<span class="shown">map shown: one sample roll</span>';
+  document.getElementById('beforeTitle').textContent = 'Before (Original)';
+  document.getElementById('afterTitle').textContent = `After (Solved, ${selCell.diffs} px edited)`;
+  document.getElementById('beforeSub').innerHTML = capFor(OM, D.origSuccessPct) + '<span class="shown">shown: 1 sample roll</span>';
   document.getElementById('afterSub').innerHTML = capFor(selCell.metrics, selCell.metrics.success_pct ?? '?') +
-    `<span class="shown">map shown: median roll${rawAfterLbl ? ', ' + rawAfterLbl : ''}</span>`;
+    `<span class="shown">shown: median roll${rawAfterLbl ? ', ' + rawAfterLbl : ''}</span>`;
   drawMapCanvas(document.getElementById('cBefore'), D.beforeSample, D.palette, false);
   if (!morphActive) {
     drawMapCanvas(document.getElementById('cAfter'), selCell.samples[0], D.palette, document.getElementById('chkNovel').checked);
@@ -2313,7 +2313,7 @@ function renderRerollGrid() {
     if (s.ok) {
       const dl = document.createElement('button');
       dl.innerHTML = MINI_FLOPPY_SVG;
-      dl.title = s.kind === 'canyon' ? 'Download canyon grid (.txt)' : 'Download 1:1 generated map PNG';
+      dl.title = s.kind === 'canyon' ? 'Save Canyon Grid (.txt)' : 'Save Map (1:1 PNG)';
       dl.style.padding = '3px 5px';
       dl.style.lineHeight = '1';
       dl.onclick = () => downloadSampleOutput(s, lastResult.palette, `${lastResult.name}_${lastResult.profile}_roll${idx + 1}`);
@@ -2332,7 +2332,7 @@ function renderRerollGrid() {
       fail.style.padding = '22px 8px';
       fail.style.textAlign = 'center';
       fail.style.fontSize = '0.78rem';
-      fail.textContent = 'WFC Contradiction';
+      fail.textContent = 'Contradiction';
       box.appendChild(fail);
     }
     grid.appendChild(box);
@@ -2342,7 +2342,7 @@ function renderRerollGrid() {
 async function runReroll(useSolved) {
   if (!lastResult || (useSolved && !selCell)) return;
   const title = document.getElementById('rerollTitle');
-  title.textContent = `Rolling 4 fresh ${useSolved ? 'solved' : 'original'} seeds…`;
+  title.textContent = `Rolling 4 seeds from ${useSolved ? 'solved' : 'original'}...`;
   try {
     const payload = {
       width: lastResult.bw,
@@ -2380,7 +2380,7 @@ document.getElementById('btnRerollOrig').onclick = () => runReroll(false);
 document.getElementById('chkNovel').onchange = e => {
   const lbl = document.getElementById('lblNovel');
   lbl.classList.toggle('is-on', e.target.checked);
-  lbl.title = `Highlight unlocked 3×3 patterns (${e.target.checked ? 'On' : 'Off'})`;
+  lbl.title = `Highlight New 3×3 Patterns: ${e.target.checked ? 'On' : 'Off'}`;
   renderSelectedCell();
 };
 document.getElementById('btnDownload').onclick = () => {
@@ -2411,14 +2411,14 @@ function stopAnimations() {
   morphActive = false;
   morphMap = null;
   const bm = document.getElementById('btnLivingMorph');
-  if (bm) { bm.classList.remove('active-toggle'); bm.textContent = '∞ Living Morph'; }
+  if (bm) { bm.classList.remove('active-toggle'); bm.textContent = 'Morph'; }
 }
 
 document.getElementById('btnWatchCollapse').onclick = async () => {
   if (!lastResult || !selCell) return;
   stopAnimations();
   const title = document.getElementById('afterTitle');
-  title.textContent = 'Recording the collapse…';
+  title.textContent = 'Recording collapse...';
   try {
     const payload = {
       width: lastResult.bw,
@@ -2459,12 +2459,12 @@ document.getElementById('btnWatchCollapse').onclick = async () => {
           ctx.fillRect(x * px, y * px, px, px);
         }
       }
-      title.textContent = `Collapsing, step ${fi + 1}/${frames.length} (${data.elapsedMs} ms solve)`;
+      title.textContent = `Collapse step ${fi + 1}/${frames.length} (${data.elapsedMs} ms solve)`;
       fi++;
       if (fi >= frames.length) {
         clearInterval(traceTimer);
         traceTimer = null;
-        title.textContent = `Collapse complete, ${frames.length} steps (${data.elapsedMs} ms)`;
+        title.textContent = `Collapse done: ${frames.length} steps (${data.elapsedMs} ms)`;
         morphMap = data.finalPixels; morphW = data.w; morphH = data.h;
       }
     }, 36);
@@ -2505,7 +2505,7 @@ async function tickLivingMorph() {
       ctx.lineWidth = 2;
       ctx.strokeRect(data.px * px + 1, data.py * px + 1, data.pw * px - 2, data.ph * px - 2);
       ctx.lineWidth = 1;
-      document.getElementById('afterTitle').textContent = `Living Morph: re-solved ${data.pw}×${data.ph} patch in ${data.elapsedMs} ms`;
+      document.getElementById('afterTitle').textContent = `Morph: re-solved ${data.pw}×${data.ph} patch in ${data.elapsedMs} ms`;
     }
   } catch { }
   if (morphActive) setTimeout(tickLivingMorph, 240);
@@ -2525,7 +2525,7 @@ document.getElementById('btnLivingMorph').onclick = () => {
   morphW = s0.w; morphH = s0.h;
   const bm = document.getElementById('btnLivingMorph');
   bm.classList.add('active-toggle');
-  bm.textContent = '■ Stop Morph';
+  bm.textContent = 'Stop Morph';
   tickLivingMorph();
 };
 
@@ -2911,7 +2911,7 @@ const wfcBg = (() => {
     const b = document.getElementById('btnMotion');
     if (!b) return;
     b.classList.toggle('is-on', motionEnabled);
-    b.title = motionEnabled ? 'Background motion: On' : 'Background motion: Off';
+    b.title = motionEnabled ? 'Background Motion: On' : 'Background Motion: Off';
   }
 
   // Throw the whole field away and solve a fresh one. With motion on, the contours flow into the new

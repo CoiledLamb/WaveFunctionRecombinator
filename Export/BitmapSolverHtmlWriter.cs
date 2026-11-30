@@ -97,7 +97,7 @@ public static class BitmapSolverHtmlWriter
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WFR N=3 Bitmap Compiler — MAP-Elites Archive</title>
+<title>WFR N=3 Bitmap Compiler</title>
 <style>
   :root {
     --bg: #0c2323;
@@ -190,7 +190,7 @@ public static class BitmapSolverHtmlWriter
 
 <script>
 const D = __DATA_JSON__;
-document.getElementById('title').textContent = `WFR N=3 Bitmap Compiler — ${D.name} (${D.bw}×${D.bh})`;
+document.getElementById('title').textContent = `WFR N=3 Bitmap Compiler: ${D.name} (${D.bw}×${D.bh})`;
 document.getElementById('sub').textContent = `AC-4 exact 3×3 D4 Overlapping WFC pixel evolution across real Caves of Qud canyons (0 cliff breaches).`;
 document.getElementById('xLbl').textContent = `Playable floor % (${D.minX} → ${D.maxX})`;
 document.getElementById('yLbl').textContent = `Connected Rooms in Size Range (${D.minY} → ${D.maxY})`;
@@ -312,7 +312,7 @@ function drawQudSample(canvas, sample) {
 
 function renderSelected() {
   if (!sel) return;
-  document.getElementById('cellHead').textContent = `Cell (${sel.bx}, ${sel.by}) — Fitness ${sel.fitness}`;
+  document.getElementById('cellHead').textContent = `Cell (${sel.bx}, ${sel.by}), fitness ${sel.fitness}`;
   document.getElementById('selTitle').textContent = `Solved (${sel.diffs} px changed, ${sel.patterns} patterns)`;
   drawBitmap(document.getElementById('cOrig'), D.original, null);
   drawBitmap(document.getElementById('cSel'), sel.bitmap, D.original);

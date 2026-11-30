@@ -125,7 +125,7 @@ public static class WfrHtmlViewer
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WFR — Wave Function Recombination Archive</title>
+<title>WFR Archive</title>
 <style>
   :root {
     --bg: #0e171b; --panel: #152228; --border: #273e47;
@@ -206,7 +206,7 @@ public static class WfrHtmlViewer
 
 <script>
 const D = __DATA_JSON__;
-document.getElementById('title').textContent = `WFR [${D.profile}] — ${D.name} (${D.bw}×${D.bh}, ${D.palette.length} colors)`;
+document.getElementById('title').textContent = `WFR [${D.profile}]: ${D.name} (${D.bw}×${D.bh}, ${D.palette.length} colors)`;
 document.getElementById('sub').textContent = D.description;
 document.getElementById('xLbl').textContent = `${D.axisXLabel} (${D.minX} → ${D.maxX})`;
 document.getElementById('yLbl').textContent = `${D.axisYLabel} (${D.minY} → ${D.maxY})`;
@@ -326,7 +326,7 @@ const DISPLAY_KEYS = [
 
 function renderSelected() {
   if (!sel) return;
-  document.getElementById('cellHead').textContent = `Cell (${sel.bx}, ${sel.by}) — Fitness ${sel.fitness}`;
+  document.getElementById('cellHead').textContent = `Cell (${sel.bx}, ${sel.by}), fitness ${sel.fitness}`;
   document.getElementById('selTitle').textContent = `Solved (${sel.diffs} px changed, ${sel.patterns} patterns)`;
   drawBitmap(document.getElementById('cOrig'), D.original, null);
   drawBitmap(document.getElementById('cSel'), sel.bitmap, D.original);
