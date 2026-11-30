@@ -1446,6 +1446,9 @@ public static class WfrWebServer
   .size-panel input { width: 58px; padding: 3px 6px; font-size: 0.72rem; }
   .size-panel button { padding: 3px 9px; font-size: 0.72rem; }
   .tile-wrap { margin-top: 10px; text-align: center; }
+  .canvas-stack { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
+  #lockCanvas { display: block; max-width: 100%; }
+  #cursorCanvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; border: 1px solid transparent; box-sizing: border-box; }
   #tileCanvas { display: block; margin: 0 auto; border: 1px solid rgba(45, 212, 191, 0.18); border-radius: 4px; image-rendering: pixelated; }
   .res-grid { display: grid; grid-template-columns: 332px 1fr; gap: 18px; align-items: start; }
   @media (max-width: 1220px) { .res-grid { grid-template-columns: 1fr; } }
@@ -1662,7 +1665,7 @@ public static class WfrWebServer
       </div>
 
       <div style="margin-top:12px;text-align:center">
-        <canvas id="lockCanvas"></canvas>
+        <span class="canvas-stack"><canvas id="lockCanvas"></canvas><canvas id="cursorCanvas" aria-hidden="true"></canvas></span>
       </div>
       <div class="brush-bar">
         <div class="seg" role="group" aria-label="Brush mode">
@@ -1992,18 +1995,24 @@ function clearResultsForRun() {
 function drawLockEditor() {
   if (!currentBmp) return;
   const c = document.getElementById('lockCanvas');
-  const px = Math.max(10, Math.min(20, Math.floor(300 / Math.max(currentBmp.width, currentBmp.height))));
+  // Cells fill the card's width (up to 32px each, and no taller than ~60% of the window), down to 3px
+  // for big samples, so the canvas never spills out of its card.
+  const avail = Math.max(120, (c.parentElement.parentElement.clientWidth || 300) - 2);
+  const fitW = Math.floor(avail / currentBmp.width), fitH = Math.floor(Math.max(240, window.innerHeight * 0.6) / currentBmp.height);
+  const px = Math.max(3, Math.min(32, fitW, fitH));
   c.width = currentBmp.width * px;
   c.height = currentBmp.height * px;
   c.dataset.px = px;
+  const cur = document.getElementById('cursorCanvas');
+  cur.width = c.width; cur.height = c.height;
   const ctx = c.getContext('2d');
+  const grid = px >= 8;   // below that the lines are all you'd see
   for (let y = 0; y < currentBmp.height; y++) {
     for (let x = 0; x < currentBmp.width; x++) {
       const i = y * currentBmp.width + x;
       ctx.fillStyle = rgb(currentBmp.palette, currentBmp.pixels[i]);
       ctx.fillRect(x * px, y * px, px, px);
-      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-      ctx.strokeRect(x * px, y * px, px, px);
+      if (grid) { ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.strokeRect(x * px, y * px, px, px); }
       if (lockMask[i]) {
         ctx.strokeStyle = '#4ecdc4';
         ctx.lineWidth = 2;
@@ -2228,7 +2237,8 @@ function drawTilePreview() {
     img.data[i * 4] = c[0]; img.data[i * 4 + 1] = c[1]; img.data[i * 4 + 2] = c[2]; img.data[i * 4 + 3] = 255;
   }
   tctx.putImageData(img, 0, 0);
-  const scale = Math.max(1, Math.floor(240 / (3 * Math.max(b.width, b.height))));
+  const avail = Math.max(120, wrap.clientWidth - 2);
+  const scale = Math.max(1, Math.min(12, Math.floor(avail / (3 * b.width)), Math.floor(Math.max(240, window.innerHeight * 0.6) / (3 * b.height))));
   const c = document.getElementById('tileCanvas');
   c.width = b.width * 3 * scale; c.height = b.height * 3 * scale;
   const ctx = c.getContext('2d');
@@ -2517,6 +2527,25 @@ lockCanvas.onmousedown = e => {
   lastBrushIdx = i;
   if (brushAt(i)) afterBrush();
 };
+// Hover outline of what a click would touch: the brush square, or one cell for fill.
+function drawCursor(i) {
+  const cur = document.getElementById('cursorCanvas'), ctx = cur.getContext('2d');
+  ctx.clearRect(0, 0, cur.width, cur.height);
+  if (i < 0 || !currentBmp || brushMode === 'select') return;
+  const px = Number(lockCanvas.dataset.px || 14), w = currentBmp.width, h = currentBmp.height;
+  const n = brushMode === 'fill' ? 1 : brushSize, lo = -Math.floor((n - 1) / 2);
+  const x0 = Math.max(0, i % w + lo), y0 = Math.max(0, Math.floor(i / w) + lo);
+  const x1 = Math.min(w, i % w + lo + n), y1 = Math.min(h, Math.floor(i / w) + lo + n);
+  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(2,6,8,0.85)';
+  ctx.strokeRect(x0 * px + 1, y0 * px + 1, (x1 - x0) * px - 2, (y1 - y0) * px - 2);
+  ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(234,225,202,0.9)';
+  ctx.strokeRect(x0 * px + 1.5, y0 * px + 1.5, (x1 - x0) * px - 3, (y1 - y0) * px - 3);
+}
+lockCanvas.addEventListener('mousemove', e => drawCursor(canvasPixelFromEvent(e)));
+lockCanvas.addEventListener('mouseleave', () => drawCursor(-1));
+let resizeTimer = null;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawLockEditor, 80); });
+
 lockCanvas.onmousemove = e => {
   if (brushMode === 'select') {
     const i = canvasPixelFromEvent(e);
