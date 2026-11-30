@@ -8,7 +8,7 @@ public sealed record ProfileTargetConfig
 {
     public string Name { get; init; } = "repair";
     public string Description { get; init; } = "";
-    public string Mode { get; init; } = "open"; // "open" | "canyon"
+    public string Mode { get; init; } = "open"; // "open" | "canyon" (carve into canyon masks; wall-rim profiles only)
     public int Symmetry { get; init; } = 8;
     public bool PeriodicInput { get; init; } = true;
     public bool PeriodicOutput { get; init; } = false;
@@ -40,12 +40,12 @@ public sealed record ProfileTargetConfig
 /// Computes universal geometric metrics on ANY K-color collapsed bitmap (2..16 colors):
 /// foreground coverage, 2x2 motif fidelity, color balance, connected clusters in [min..max],
 /// single-component connectivity, edge-to-edge traversal, loop/junction ratio, dead-ends,
-/// plus optional warren room/hallway metrics when running in canyon mode.
+/// plus room/hallway metrics when a wall-rim profile carves into canyon masks.
 /// </summary>
 public static class UniversalMetrics
 {
-    private static readonly Tileset WarrenEvalTs = new(
-        "warren_3sym",
+    private static readonly Tileset CanyonEvalTs = new(
+        "canyon_eval",
         [
             new TileDef(0, "Rock", '#', '#', "#332e2a", TileRole.Rock, 0, "Rock", 1, ["R","R","R","R"]),
             new TileDef(1, "Room", '.', '.', "#d4b475", TileRole.Floor, 1, "Room", 1, ["O","O","O","O"]),
@@ -161,13 +161,6 @@ public static class UniversalMetrics
         int Breaches,
         double WallLeakPct = 0.0
     );
-
-    /// <summary>
-    /// Whether a 3+ color bitmap reads as a wall-rim dungeon (background rock, walkable floor, wall rim),
-    /// judged from its shape alone. See <see cref="ColorRoles.Infer"/>.
-    /// </summary>
-    public static bool IsWallRimEncoding(byte[] pixels, int w, int h, int colorCount, byte bgColor)
-        => ColorRoles.Infer(pixels, w, h, colorCount, bgColor).WallRim;
 
     /// <summary>
     /// Analyzes a wall-rim dungeon (0=outer rock, floorColor=walkable rooms+corridors, other colors=walls).
@@ -507,26 +500,21 @@ public static class UniversalMetrics
         );
     }
 
-    public static SingleRolloutMetrics AnalyzeCanyonWarren(
+    /// <summary>
+    /// Rooms and halls of a wall-rim sample carved into a canyon mask: only the floor color is walkable,
+    /// rock and the wall rim are solid. Floor on a shell cell is a breach.
+    /// </summary>
+    public static SingleRolloutMetrics AnalyzeCanyon(
         byte[] pixels,
         CanyonMask mask,
         int minRoomSize,
         int maxRoomSize,
         WfcWorkspace ws,
-        bool wallRimMode = false,
-        int floorColor = 1)
+        int floorColor)
     {
         var intG = new int[pixels.Length];
-        if (wallRimMode)
-        {
-            // Wall-rim semantics: only the floor color is walkable; rock and constructed walls are solid
-            for (int i = 0; i < pixels.Length; i++) intG[i] = pixels[i] == floorColor ? 1 : 0;
-        }
-        else
-        {
-            for (int i = 0; i < pixels.Length; i++) intG[i] = Math.Min((int)pixels[i], 2);
-        }
-        var st = Evaluator.AnalyzeCanyonCarving(WarrenEvalTs, intG, mask, minRoomSize, maxRoomSize, ws: ws, captureCellTags: false);
+        for (int i = 0; i < pixels.Length; i++) intG[i] = pixels[i] == floorColor ? 1 : 0;
+        var st = Evaluator.AnalyzeCanyonCarving(CanyonEvalTs, intG, mask, minRoomSize, maxRoomSize, ws: ws, captureCellTags: false);
 
         double playCov = st.CoveragePct * st.LargestComponentRatio;
         double prec = st.TotalRooms > 0 ? ((double)st.ConnectedRoomsInRange / st.TotalRooms) : 0.0;
@@ -562,7 +550,8 @@ public static class ProfileLibrary
         int? groundColor = null,
         int? bgColor = null,
         int? floorColor = null,
-        int? wallColor = null)
+        int? wallColor = null,
+        bool canyon = false)
     {
         ProfileTargetConfig baseCfg;
         if (File.Exists(profileArg))
@@ -697,42 +686,12 @@ public static class ProfileLibrary
                         ["edit_penalty"] = -6.0
                     }
                 },
-                "warren" => new ProfileTargetConfig
-                {
-                    Name = "warren",
-                    Description = "Caves of Qud canyon/dungeon carver: playable main-warren coverage, connected rooms in [min..max], loops, 0 cliff breaches.",
-                    Mode = "canyon",
-                    Symmetry = 8,
-                    AutoCropBorder = true,
-                    KeepSolidBorder = true,
-                    GenWidth = 80,
-                    GenHeight = 25,
-                    AxisXKey = "playable_cov_pct",
-                    AxisXLabel = "Playable floor (%)",
-                    MinX = 8.0,
-                    MaxX = 68.0,
-                    AxisYKey = "clusters_in_range",
-                    AxisYLabel = $"Connected Rooms in [{minSize}..{maxSize}]",
-                    MinY = 0.0,
-                    MaxY = 10.0,
-                    Weights = new()
-                    {
-                        ["success_rate"] = 42.0,
-                        ["connectivity_norm"] = 30.0,
-                        ["loop_ratio"] = 12.0,
-                        ["cluster_precision"] = 12.0,
-                        ["hall_sweet_spot"] = 10.0,
-                        ["dead_end_norm"] = -16.0,
-                        ["oversized"] = -3.0,
-                        ["bloat_penalty"] = -18.0,
-                        ["edit_penalty"] = -6.0
-                    }
-                },
-                _ => throw new ArgumentException($"Unknown profile '{profileArg}'. Use repair | clusters | network | dungeon | warren | path/to/custom.json")
+                "warren" => throw new ArgumentException("The warren profile was folded into dungeon. Use --profile dungeon --canyon (Studio: dungeon with \"carve into qud canyons\")."),
+                _ => throw new ArgumentException($"Unknown profile '{profileArg}'. Use repair | clusters | network | dungeon | path/to/custom.json")
             };
         }
 
-        return baseCfg with
+        var resolved = baseCfg with
         {
             MinClusterSize = minSize,
             MaxClusterSize = maxSize,
@@ -744,8 +703,12 @@ public static class ProfileLibrary
             FloorColor = floorColor ?? baseCfg.FloorColor,
             WallColor = wallColor ?? baseCfg.WallColor,
             GenWidth = genW ?? baseCfg.GenWidth,
-            GenHeight = genH ?? baseCfg.GenHeight
+            GenHeight = genH ?? baseCfg.GenHeight,
+            Mode = canyon ? "canyon" : baseCfg.Mode
         };
+        if (resolved.Mode == "canyon" && !resolved.WallRim && resolved.FloorColor < 0)
+            throw new ArgumentException($"Carving into canyons needs a wall-rim profile (dungeon, or WallRim/FloorColor in custom JSON); '{resolved.Name}' isn't one.");
+        return resolved;
     }
 
     public static double ScoreFitness(ProfileTargetConfig profile, Dictionary<string, double> m)
