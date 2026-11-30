@@ -450,6 +450,8 @@ public static class SelfTest
             Check(empty.Dead.Length == 0 && empty.Seam.Length == 0, "empty map is clean");
 
             Check(Throws<InvalidDataException>(() => WfrQud.Export.WfrWebServer.CheckJunctions(px, 8, 8, 2, 3, false)), "bad symmetry");
+            Check(Throws<InvalidDataException>(() => WfrQud.Export.WfrWebServer.CheckJunctions(px, 8, 8, 2, 1, false, patternSize: 5)), "bad pattern size");
+            Check(WfrQud.Export.WfrWebServer.CheckJunctions(px, 8, 8, 2, 1, false, patternSize: 2).Patterns > 0, "N=2 check runs");
             Check(Throws<InvalidDataException>(() => WfrQud.Export.WfrWebServer.CheckJunctions(new int[63], 8, 8, 2, 1, false)), "wrong pixel count");
             Check(Throws<InvalidDataException>(() => WfrQud.Export.WfrWebServer.CheckJunctions(new int[300 * 300], 300, 300, 2, 1, false)), "too big");
         }),
@@ -637,7 +639,7 @@ public static class SelfTest
     public static int Run(string? filter)
     {
         int failed = 0, ran = 0;
-        foreach (var (name, body) in All().Concat(StaticDeadPatternTests.All()).Concat(BorderPinTests.All()).Concat(EntropyHeapTests.All()))
+        foreach (var (name, body) in All().Concat(StaticDeadPatternTests.All()).Concat(BorderPinTests.All()).Concat(EntropyHeapTests.All()).Concat(PatternSizeTests.All()))
         {
             if (filter is not null && !name.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
             ran++;

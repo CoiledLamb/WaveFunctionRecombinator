@@ -204,7 +204,7 @@ public static class WfrCompiler
         var roles = ColorRoles.Resolve(profile, orig, bw, bh, kColors, bg);
         if (profile.WallRim || profile.FloorColor >= 0 || profile.Mode == "canyon")
             profile = profile with { FloorColor = roles.Floor, WallColor = roles.Wall };
-        var origModel = OverlappingModel3x3.Compile(orig, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
+        var origModel = OverlappingModel3x3.Compile(orig, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon, patternSize: profile.PatternSize);
         int origPatterns = origModel?.PatternCount ?? 300;
 
         var ctx = new EvalContext(orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, canyons, roles);
@@ -221,7 +221,7 @@ public static class WfrCompiler
 
         if (!quiet)
         {
-            Console.WriteLine($"  [Baseline] {subject.Name} ({bw}x{bh}, {kColors} colors, sym={profile.Symmetry}, perIn={profile.PeriodicInput}, perOut={profile.PeriodicOutput}, border={profile.Border}, locked={lockedCount}px)");
+            Console.WriteLine($"  [Baseline] {subject.Name} ({bw}x{bh}, {kColors} colors, sym={profile.Symmetry}, n={profile.PatternSize}, perIn={profile.PeriodicInput}, perOut={profile.PeriodicOutput}, border={profile.Border}, locked={lockedCount}px)");
             Console.WriteLine($"    patterns={origEval.PatternCount} | pass={origEval.SuccessRate * 100:F1}% | {profile.AxisXKey}={origEval.AxisX:F2} | {profile.AxisYKey}={origEval.AxisY:F2} | fitness={origEval.Fitness:F1}");
         }
 
@@ -287,7 +287,7 @@ public static class WfrCompiler
             // Roll 1 live sample whenever a new best bitmap appears (~1.5 ms total per batch!)
             if (best is not null && !ReferenceEquals(best.Pixels, lastPreviewBmp))
             {
-                var pModel = OverlappingModel3x3.Compile(best.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
+                var pModel = OverlappingModel3x3.Compile(best.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon, patternSize: profile.PatternSize);
                 if (pModel is not null)
                 {
                     var pRng = new FastRng(0xB17E_0001UL + (ulong)evaluated * 997UL);
@@ -356,7 +356,7 @@ public static class WfrCompiler
                     byte[] pb = ib < filled.Count ? filled[ib].Pixels : extra![ib - filled.Count];
                     var child = Crossover(pa, pb, orig, lockMask, bw, bh, maxDiffs, ref mrng);
                     bool fits = capRedraws <= 0
-                        || StaticDeadPatterns.Summarize(child, bw, bh, 0, 0, bw, bh, profile.Symmetry, profile.PeriodicInput, capWs).PatternCount <= capLimit;
+                        || StaticDeadPatterns.Summarize(child, bw, bh, 0, 0, bw, bh, profile.Symmetry, profile.PeriodicInput, capWs, profile.PatternSize).PatternCount <= capLimit;
                     if (fits && !child.AsSpan().SequenceEqual(pa) && !child.AsSpan().SequenceEqual(pb))
                     {
                         candidates[i] = child;
@@ -385,7 +385,7 @@ public static class WfrCompiler
                     int ops = 1 + mrng.NextInt(maxOps);
                     candidates[i] = MutateGeneral(parentPx, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.WallColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng, parentHeat, heatBias);
                     if (capRedraws <= 0) break;
-                    int pc = StaticDeadPatterns.Summarize(candidates[i], bw, bh, 0, 0, bw, bh, profile.Symmetry, profile.PeriodicInput, capWs).PatternCount;
+                    int pc = StaticDeadPatterns.Summarize(candidates[i], bw, bh, 0, 0, bw, bh, profile.Symmetry, profile.PeriodicInput, capWs, profile.PatternSize).PatternCount;
                     if (pc <= capLimit) break;
                     if (attempt >= capRedraws) { capGaveUp++; break; }
                     capRedrawn++;
@@ -516,7 +516,7 @@ public static class WfrCompiler
             {
                 var el = filled[idx];
                 var rng = new FastRng(0xA11_0001UL + (ulong)idx * 7919UL);
-                var model = OverlappingModel3x3.Compile(el.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
+                var model = OverlappingModel3x3.Compile(el.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon, patternSize: profile.PatternSize);
                 if (model is null) return ws;
 
                 var samples = new List<byte[]>(2);
@@ -687,7 +687,7 @@ public static class WfrCompiler
     {
         var po = new ParallelOptions { CancellationToken = cancellationToken };
         if (profile.Mode == "canyon") return [];
-        var model = OverlappingModel3x3.Compile(pixels, w, h, colors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false);
+        var model = OverlappingModel3x3.Compile(pixels, w, h, colors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false, patternSize: profile.PatternSize);
         if (model is null) return [];
 
         // The solver's per-cell tables are single arrays of cells × patterns × 4 entries, so one
@@ -853,7 +853,7 @@ public static class WfrCompiler
         var profile = ctx.Profile;
         var canyons = ctx.Canyons;
         bool isCanyon = profile.Mode == "canyon" && canyons is { Length: > 0 };
-        var model = OverlappingModel3x3.Compile(bitmap, bw, bh, colorCount, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
+        var model = OverlappingModel3x3.Compile(bitmap, bw, bh, colorCount, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon, patternSize: profile.PatternSize);
         int maxAllowed = MaxPatternsAllowed(origPatterns);
         if (model is null || model.PatternCount > maxAllowed)
             return new WfrEval(false, -1, 0, 0, model?.PatternCount ?? 0, 0, 0, new(), [], profile.GenWidth, profile.GenHeight, []);
@@ -1245,7 +1245,7 @@ public static class WfrCompiler
         if (hits is null) return null;
 
         var p = ctx.Profile;
-        var report = StaticDeadPatterns.Analyze(pixels, ctx.Bw, ctx.Bh, p.Symmetry, p.PeriodicInput, dws);
+        var report = StaticDeadPatterns.Analyze(pixels, ctx.Bw, ctx.Bh, p.Symmetry, p.PeriodicInput, dws, p.PatternSize);
         // The report numbers patterns the way Compile does; if the counts differ (pattern cap) the ids
         // can't be trusted, so fall back to uniform.
         if (report.Codes.Length < hits.Length) return null;

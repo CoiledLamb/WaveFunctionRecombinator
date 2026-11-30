@@ -5,24 +5,27 @@ using WfrQud.Export;
 namespace WfrQud.Core;
 
 /// <summary>
-/// General-purpose compiled N=3 Overlapping WFC model supporting 2..16 discrete colors,
+/// General-purpose compiled N x N (N = 2, 3 or 4; 3 by default) Overlapping WFC model supporting 2..16 discrete colors,
 /// configurable symmetry (1 = none, 4 = 90-deg rotations, 8 = full D4 rotations + reflections),
 /// and CSR neighbor lists for ultra-fast AC-4 supporter-count propagation.
 /// </summary>
 public sealed class OverlappingModel3x3
 {
     public const int MaxPatterns = 1024;
+
+    /// <summary>Pattern side N (2, 3 or 4). Cells output the pattern's anchor pixel, see <see cref="PatternWindow"/>.</summary>
+    public int PatternSize { get; private init; } = 3;
     public int ColorCount { get; }
     public byte BackgroundColor { get; }
     public int PatternCount { get; }
     public int Words { get; }
-    public byte[] CenterSymbol { get; }     // 0..ColorCount-1
+    public byte[] CenterSymbol { get; }     // 0..ColorCount-1: the anchor (output) pixel; the center for N=3
     public double[] Weights { get; }
     public double[] WeightLogWeights { get; }
     public double TotalWeight { get; }
     public double TotalWeightLogWeight { get; }
     public double FullEntropy { get; }
-    public int SolidBgPatternId { get; }    // index of 3x3 all-background pattern, or -1
+    public int SolidBgPatternId { get; }    // index of the N x N all-background pattern, or -1
 
     public int[] NeighborOffsets { get; }
     public int[] NeighborIds { get; }
@@ -118,85 +121,44 @@ public sealed class OverlappingModel3x3
         byte bgColor = 0,
         bool periodicInput = true,
         int symmetry = 8,
-        bool requireSolidBg = false)
+        bool requireSolidBg = false,
+        int patternSize = 3)
     {
-        // Pack any 3x3 patch of 4-bit color indices (0..15) into 36 bits of a ulong
+        PatternWindow.Validate(patternSize);
+        int nSize = patternSize;
+
+        // Pack any N x N patch of 4-bit color indices (0..15) into N*N*4 <= 64 bits of a ulong
         var codeToId = new Dictionary<ulong, int>(512);
         var idToCounts = new List<int>(256);
-        var idToPatch = new List<byte[]>(256);
+        var idToCode = new List<ulong>(256);
 
-        byte At(int x, int y) => bitmap[((y + height) % height) * width + ((x + width) % width)];
+        Span<byte> buf = stackalloc byte[16];
+        Span<ulong> variants = stackalloc ulong[8];
 
-        static ulong EncodePatch(ReadOnlySpan<byte> p)
+        int countY = PatternWindow.Positions(height, nSize, periodicInput);
+        int countX = PatternWindow.Positions(width, nSize, periodicInput);
+        int start = PatternWindow.FirstAnchor(nSize, periodicInput);
+
+        for (int y = start; y < start + countY; y++)
         {
-            ulong c = 0;
-            for (int i = 0; i < 9; i++) c = (c << 4) | (byte)(p[i] & 0xF);
-            return c;
-        }
-
-        void AddPatch(ReadOnlySpan<byte> p)
-        {
-            ulong code = EncodePatch(p);
-            if (!codeToId.TryGetValue(code, out int id))
+            for (int x = start; x < start + countX; x++)
             {
-                id = idToCounts.Count;
-                if (id >= MaxPatterns) return;
-                codeToId[code] = id;
-                idToCounts.Add(1);
-                idToPatch.Add(p.ToArray());
-            }
-            else
-            {
-                idToCounts[id]++;
-            }
-        }
-
-        Span<byte> buf = stackalloc byte[9];
-        Span<byte> rot = stackalloc byte[9];
-        Span<byte> mir = stackalloc byte[9];
-
-        int maxY = periodicInput ? height : height - 2;
-        int maxX = periodicInput ? width : width - 2;
-        int start = periodicInput ? 0 : 1;
-
-        for (int y = start; y < start + maxY; y++)
-        {
-            for (int x = start; x < start + maxX; x++)
-            {
-                int k = 0;
-                for (int dy = -1; dy <= 1; dy++)
-                    for (int dx = -1; dx <= 1; dx++)
-                        buf[k++] = At(x + dx, y + dy);
-
-                if (symmetry <= 1)
+                PatternWindow.Read(bitmap, width, 0, 0, width, height, x, y, nSize, buf);
+                int nv = PatternWindow.Variants(buf, nSize, symmetry, variants);
+                for (int v = 0; v < nv; v++)
                 {
-                    AddPatch(buf);
-                }
-                else
-                {
-                    buf.CopyTo(rot);
-                    int rots = symmetry >= 4 ? 4 : 1;
-                    bool reflect = symmetry >= 8 || symmetry == 2;
-                    for (int r = 0; r < rots; r++)
+                    ulong code = variants[v];
+                    if (codeToId.TryGetValue(code, out int id))
                     {
-                        AddPatch(rot);
-                        if (reflect)
-                        {
-                            for (int py = 0; py < 3; py++)
-                            {
-                                mir[py * 3 + 0] = rot[py * 3 + 2];
-                                mir[py * 3 + 1] = rot[py * 3 + 1];
-                                mir[py * 3 + 2] = rot[py * 3 + 0];
-                            }
-                            AddPatch(mir);
-                        }
-
-                        byte t0 = rot[6], t1 = rot[3], t2 = rot[0];
-                        byte t3 = rot[7], t4 = rot[4], t5 = rot[1];
-                        byte t6 = rot[8], t7 = rot[5], t8 = rot[2];
-                        rot[0] = t0; rot[1] = t1; rot[2] = t2;
-                        rot[3] = t3; rot[4] = t4; rot[5] = t5;
-                        rot[6] = t6; rot[7] = t7; rot[8] = t8;
+                        idToCounts[id]++;
+                    }
+                    else
+                    {
+                        id = idToCounts.Count;
+                        if (id >= MaxPatterns) continue;
+                        codeToId[code] = id;
+                        idToCounts.Add(1);
+                        idToCode.Add(code);
                     }
                 }
                 if (idToCounts.Count >= MaxPatterns)
@@ -207,8 +169,7 @@ public sealed class OverlappingModel3x3
         int n = idToCounts.Count;
         if (n == 0) return null;
 
-        ulong solidCode = 0;
-        for (int i = 0; i < 9; i++) solidCode = (solidCode << 4) | (byte)(bgColor & 0xF);
+        ulong solidCode = PatternWindow.Solid(bgColor, nSize);
         int solidBgId = codeToId.TryGetValue(solidCode, out int sid) ? sid : -1;
         if (requireSolidBg && solidBgId < 0) return null;
 
@@ -217,25 +178,22 @@ public sealed class OverlappingModel3x3
         var weights = new double[n];
         for (int i = 0; i < n; i++)
         {
-            center[i] = idToPatch[i][4];
+            center[i] = PatternWindow.Symbol(idToCode[i], nSize);
             weights[i] = idToCounts[i];
         }
 
-        // O(n) exact 3x3 overlap bucket matching via 24-bit (6 x 4-bit) edge keys
-        static uint Edge6(byte a, byte b, byte c, byte d, byte e, byte f)
-            => ((uint)a << 20) | ((uint)b << 16) | ((uint)c << 12) | ((uint)d << 8) | ((uint)e << 4) | f;
+        // O(n) exact overlap bucket matching via packed N x (N-1) half keys (<= 48 bits)
+        var topBuckets = new Dictionary<ulong, List<int>>(n);
+        var botBuckets = new Dictionary<ulong, List<int>>(n);
+        var leftBuckets = new Dictionary<ulong, List<int>>(n);
+        var rightBuckets = new Dictionary<ulong, List<int>>(n);
 
-        var topBuckets = new Dictionary<uint, List<int>>(n);
-        var botBuckets = new Dictionary<uint, List<int>>(n);
-        var leftBuckets = new Dictionary<uint, List<int>>(n);
-        var rightBuckets = new Dictionary<uint, List<int>>(n);
+        var pTop = new ulong[n];
+        var pBot = new ulong[n];
+        var pLeft = new ulong[n];
+        var pRight = new ulong[n];
 
-        var pTop = new uint[n];
-        var pBot = new uint[n];
-        var pLeft = new uint[n];
-        var pRight = new uint[n];
-
-        static void AddBucket(Dictionary<uint, List<int>> dict, uint key, int id)
+        static void AddBucket(Dictionary<ulong, List<int>> dict, ulong key, int id)
         {
             if (!dict.TryGetValue(key, out var list)) { list = []; dict[key] = list; }
             list.Add(id);
@@ -243,11 +201,11 @@ public sealed class OverlappingModel3x3
 
         for (int i = 0; i < n; i++)
         {
-            var p = idToPatch[i];
-            uint tk = Edge6(p[0], p[1], p[2], p[3], p[4], p[5]);
-            uint bk = Edge6(p[3], p[4], p[5], p[6], p[7], p[8]);
-            uint lk = Edge6(p[0], p[1], p[3], p[4], p[6], p[7]);
-            uint rk = Edge6(p[1], p[2], p[4], p[5], p[7], p[8]);
+            ulong c = idToCode[i];
+            ulong tk = PatternWindow.Half(c, nSize, 0);
+            ulong rk = PatternWindow.Half(c, nSize, 1);
+            ulong bk = PatternWindow.Half(c, nSize, 2);
+            ulong lk = PatternWindow.Half(c, nSize, 3);
             pTop[i] = tk; pBot[i] = bk; pLeft[i] = lk; pRight[i] = rk;
             AddBucket(topBuckets, tk, i);
             AddBucket(botBuckets, bk, i);
@@ -289,7 +247,8 @@ public sealed class OverlappingModel3x3
 
         return new OverlappingModel3x3(
             colorCount, bgColor, n, words, center, weights, solidBgId,
-            offsets, idsList.ToArray(), compatTemplate, solidCompat);
+            offsets, idsList.ToArray(), compatTemplate, solidCompat)
+        { PatternSize = nSize };
     }
 
     // Backwards-compatible overload for 3-color D4 warren callers

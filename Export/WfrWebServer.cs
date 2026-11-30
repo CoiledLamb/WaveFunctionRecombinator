@@ -115,6 +115,8 @@ public static class WfrWebServer
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
         public int SkyColor { get; set; } = -1;
+        /// <summary>Overlapping pattern size N (2, 3 or 4).</summary>
+        public int PatternSize { get; set; } = 3;
         public bool ClosedBorder { get; set; }
         /// <summary>Wall-rim floor / wall color (-1 = found from the picture).</summary>
         public int FloorColor { get; set; } = -1;
@@ -150,6 +152,8 @@ public static class WfrWebServer
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
         public int SkyColor { get; set; } = -1;
+        /// <summary>Overlapping pattern size N (2, 3 or 4).</summary>
+        public int PatternSize { get; set; } = 3;
         public bool ClosedBorder { get; set; }
         public int FloorColor { get; set; } = -1;
         public int WallColor { get; set; } = -1;
@@ -172,6 +176,8 @@ public static class WfrWebServer
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
         public int SkyColor { get; set; } = -1;
+        /// <summary>Overlapping pattern size N (2, 3 or 4).</summary>
+        public int PatternSize { get; set; } = 3;
         public bool ClosedBorder { get; set; }
         public int GenW { get; set; } = 44;
         public int GenH { get; set; } = 30;
@@ -190,6 +196,8 @@ public static class WfrWebServer
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
         public int SkyColor { get; set; } = -1;
+        /// <summary>Overlapping pattern size N (2, 3 or 4).</summary>
+        public int PatternSize { get; set; } = 3;
         public bool ClosedBorder { get; set; }
         public int MapW { get; set; } = 44;
         public int MapH { get; set; } = 30;
@@ -204,6 +212,7 @@ public static class WfrWebServer
         public int ColorCount { get; set; } = 16;
         public int Symmetry { get; set; } = 8;
         public bool PeriodicInput { get; set; } = true;
+        public int PatternSize { get; set; } = 3;
     }
 
     /// <summary>
@@ -219,14 +228,16 @@ public static class WfrWebServer
     /// <summary>Caps the live check so a stray request can't tie up a thread (256x256 is ~7 ms).</summary>
     private const int MaxJunctionCheckPixels = 256 * 256;
 
-    internal static JunctionCheckResult CheckJunctions(int[]? pixels, int width, int height, int colorCount, int symmetry, bool periodicInput)
+    internal static JunctionCheckResult CheckJunctions(int[]? pixels, int width, int height, int colorCount, int symmetry, bool periodicInput, int patternSize = 3)
     {
         if ((long)width * height > MaxJunctionCheckPixels)
             throw new InvalidDataException($"Bitmap size {width}x{height} is too big for the live check.");
         if (symmetry is not (1 or 2 or 4 or 8))
             throw new InvalidDataException($"Symmetry {symmetry} is not 1, 2, 4 or 8.");
+        if (!PatternWindow.IsSupported(patternSize))
+            throw new InvalidDataException($"Pattern size {patternSize} is not 2, 3 or 4.");
         var px = ToValidatedBitmap(pixels, width, height, colorCount, 0, "pixels");
-        var rep = StaticDeadPatterns.Analyze(px, width, height, symmetry, periodicInput, _junctionWs ??= new DeadPatternWorkspace());
+        var rep = StaticDeadPatterns.Analyze(px, width, height, symmetry, periodicInput, _junctionWs ??= new DeadPatternWorkspace(), patternSize);
         var dead = new List<int>();
         var round = new List<int>();
         var seam = new List<int>();
@@ -390,7 +401,7 @@ public static class WfrWebServer
                 using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
                 var req = JsonSerializer.Deserialize<JunctionCheckRequestDto>(reader.ReadToEnd(), JsonOpts)
                     ?? throw new InvalidDataException("Invalid junction check request.");
-                var jr = CheckJunctions(req.Pixels, req.Width, req.Height, req.ColorCount, req.Symmetry, req.PeriodicInput);
+                var jr = CheckJunctions(req.Pixels, req.Width, req.Height, req.ColorCount, req.Symmetry, req.PeriodicInput, req.PatternSize);
                 WriteJson(ctx.Response, 200, new { dead = jr.Dead, round = jr.Round, seam = jr.Seam, patterns = jr.Patterns });
                 return;
             }
@@ -406,8 +417,8 @@ public static class WfrWebServer
                 var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, pal.Length, req.BgColor, "pixels");
                 var model = OverlappingModel3x3.Compile(
                     pixels, req.Width, req.Height, pal.Length, (byte)req.BgColor,
-                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: false)
-                    ?? throw new InvalidOperationException("Failed to compile 3x3 WFC model.");
+                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: false, patternSize: req.PatternSize)
+                    ?? throw new InvalidOperationException("Failed to compile the WFC model.");
 
                 int gw = Math.Clamp(req.GenW, 12, 96);
                 int gh = Math.Clamp(req.GenH, 12, 64);
@@ -455,8 +466,8 @@ public static class WfrWebServer
 
                 var model = OverlappingModel3x3.Compile(
                     samplePx, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
-                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: false)
-                    ?? throw new InvalidOperationException("Failed to compile 3x3 WFC model.");
+                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: false, patternSize: req.PatternSize)
+                    ?? throw new InvalidOperationException("Failed to compile the WFC model.");
 
                 ulong seed = (ulong)Stopwatch.GetTimestamp() ^ ((ulong)Random.Shared.NextInt64());
                 var rng = new FastRng(seed);
@@ -521,8 +532,8 @@ public static class WfrWebServer
 
                 var model = OverlappingModel3x3.Compile(
                     pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
-                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: isCanyon)
-                    ?? throw new InvalidOperationException("Failed to compile 3x3 WFC model from bitmap.");
+                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: isCanyon, patternSize: req.PatternSize)
+                    ?? throw new InvalidOperationException("Failed to compile the WFC model from bitmap.");
 
                 HashSet<ulong>? origCodes = null;
                 if (req.OriginalPixels is { Length: > 0 } op && op.Length == pixels.Length)
@@ -862,7 +873,8 @@ public static class WfrWebServer
         {
             AutoCropBorder = req.AutoCrop && (req.LockMask is null || !req.LockMask.Any(x => x)),
             SkyColor = req.SkyColor,
-            ClosedBorder = req.ClosedBorder
+            ClosedBorder = req.ClosedBorder,
+            PatternSize = req.PatternSize
         };
     }
 
@@ -1770,6 +1782,10 @@ public static class WfrWebServer
             <select id="selGround"><option value="-1">none</option></select>
           </div>
           <div class="field">
+            <label for="selN">pattern size</label>
+            <select id="selN"><option value="2">2x2</option><option value="3" selected>3x3</option><option value="4">4x4</option></select>
+          </div>
+          <div class="field">
             <label for="selSky">sky row pin</label>
             <select id="selSky"><option value="-1">none</option></select>
           </div>
@@ -2525,7 +2541,8 @@ async function runJunctionCheck() {
       const payload = {
         width: bmp.width, height: bmp.height, pixels: bmp.pixels.slice(), colorCount: bmp.palette.length,
         symmetry: Number(document.getElementById('selSym').value),
-        periodicInput: document.getElementById('chkPerIn').checked
+        periodicInput: document.getElementById('chkPerIn').checked,
+        patternSize: Number(document.getElementById('selN').value)
       };
       let res = null;
       try {
@@ -2540,6 +2557,7 @@ async function runJunctionCheck() {
 }
 document.getElementById('selSym').addEventListener('change', scheduleJunctionCheck);
 document.getElementById('chkPerIn').addEventListener('change', scheduleJunctionCheck);
+document.getElementById('selN').addEventListener('change', scheduleJunctionCheck);
 
 function canvasPixelFromEvent(e) {
   const c = document.getElementById('lockCanvas');
@@ -3126,6 +3144,7 @@ document.getElementById('btnRun').onclick = async () => {
       groundColor: Number(document.getElementById('selGround').value),
       skyColor: Number(document.getElementById('selSky').value),
       closedBorder: document.getElementById('chkClosed').checked,
+      patternSize: Number(document.getElementById('selN').value),
       floorColor: Number(document.getElementById('selFloor').value),
       wallColor: Number(document.getElementById('selWall').value),
       autoCrop: document.getElementById('chkCrop').checked,
@@ -3254,6 +3273,7 @@ async function runSizeCheck() {
       groundColor: Number(document.getElementById('selGround').value),
       skyColor: Number(document.getElementById('selSky').value),
       closedBorder: document.getElementById('chkClosed').checked,
+      patternSize: Number(document.getElementById('selN').value),
       minSize: Number(document.getElementById('inMinSize').value),
       maxSize: Number(document.getElementById('inMaxSize').value),
       genW: Number(document.getElementById('inGenW').value),
@@ -3627,6 +3647,7 @@ async function runReroll(useSolved) {
       groundColor: Number(document.getElementById('selGround').value),
       skyColor: Number(document.getElementById('selSky').value),
       closedBorder: document.getElementById('chkClosed').checked,
+      patternSize: Number(document.getElementById('selN').value),
       floorColor: lastResult.floorColor ?? -1,
       wallColor: lastResult.wallColor ?? -1,
       genW: Number(document.getElementById('inGenW').value),
@@ -3728,6 +3749,7 @@ document.getElementById('btnWatchCollapse').onclick = async () => {
       groundColor: Number(document.getElementById('selGround').value),
       skyColor: Number(document.getElementById('selSky').value),
       closedBorder: document.getElementById('chkClosed').checked,
+      patternSize: Number(document.getElementById('selN').value),
       genW: Number(document.getElementById('inGenW').value),
       genH: Number(document.getElementById('inGenH').value)
     };
@@ -3793,6 +3815,7 @@ async function tickLivingMorph() {
       groundColor: Number(document.getElementById('selGround').value),
       skyColor: Number(document.getElementById('selSky').value),
       closedBorder: document.getElementById('chkClosed').checked,
+      patternSize: Number(document.getElementById('selN').value),
       mapW: morphW,
       mapH: morphH,
       currentMap: morphMap
