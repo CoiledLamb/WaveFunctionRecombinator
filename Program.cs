@@ -31,6 +31,10 @@ if (mode is "help" or "--help" or "-h")
       --hostpool <dir> --canyons <N>  Caves of Qud hostpool JSON directory (warren profile)
       --no-crop                       Disable automatic border padding trim
 
+      wfr truthcheck --input <sample> [compile options] [--truth 500]
+          Run a compile, then re-measure every elite and the original with --truth fresh
+          collapses and print how far the reported pass rates sit from that truth.
+
       wfr selftest [filter]
           Run the built-in tests (optionally only those whose name contains filter).
     """);
@@ -386,17 +390,14 @@ if (mode == "recombine-canyon")
     Console.WriteLine($"  HTML archive viewer: {html3}\n");
 }
 
-if (mode == "compile")
+(ProfileTargetConfig Profile, IndexedBitmap Bmp, bool[]? LockMask, CanyonMask[]? Canyons) PrepareCompile(string what)
 {
     if (inputPath is null)
-        throw new ArgumentException("compile requires --input <sample.png|.txt|.rpm> [--profile repair|clusters|network|warren|custom.json]");
+        throw new ArgumentException($"{what} requires --input <sample.png|.txt|.rpm> [--profile repair|clusters|network|warren|custom.json]");
 
     bool noCrop = args.Any(a => a.Equals("--no-crop", StringComparison.OrdinalIgnoreCase));
     var profile = ProfileLibrary.Resolve(profileArg, minRoom, maxRoom, symOverride, genW, genH, perInOverride, perOutOverride, groundOverride);
     if (noCrop) profile = profile with { AutoCropBorder = false };
-
-    Console.WriteLine($"=== WFR GENERAL COMPILER | Profile: {profile.Name} ({profile.Mode}) ===");
-    Console.WriteLine($"  {profile.Description}");
 
     IndexedBitmap bmp = inputPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
         ? PngDecoder.LoadIndexedPng(inputPath, autoCropBorder: false)
@@ -413,6 +414,29 @@ if (mode == "compile")
             ? QudMapLoader.LoadQudHostPool(hostPoolDir, maxCount: canyonCount, minCarvable: 400)
             : QudMapLoader.GenerateQudCanyonSuite(count: 6, width: 80, height: 25);
     }
+    return (profile, bmp, lockMask, canyons);
+}
+
+if (mode == "truthcheck")
+{
+    var (profile, bmp, lockMask, canyons) = PrepareCompile("truthcheck");
+    int truthRolls = int.Parse(GetArg(args, "--truth") ?? "500");
+    Console.WriteLine($"=== WFR TRUTH CHECK | Profile: {profile.Name} ({profile.Mode}) | truth rolls: {truthRolls} ===");
+    var totalSw = System.Diagnostics.Stopwatch.StartNew();
+    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true);
+    double runSec = totalSw.Elapsed.TotalSeconds;
+    Console.WriteLine($"  search {res.Elapsed.TotalSeconds:F1}s | whole run {runSec:F1}s | {res.TotalEvaluated} candidates | {res.TotalCollapses:N0} collapses | {res.FilledCells} elites");
+    var t = TruthCheck.Run(res, truthRolls);
+    TruthCheck.Print(t);
+    return;
+}
+
+if (mode == "compile")
+{
+    var (profile, bmp, lockMask, canyons) = PrepareCompile("compile");
+
+    Console.WriteLine($"=== WFR GENERAL COMPILER | Profile: {profile.Name} ({profile.Mode}) ===");
+    Console.WriteLine($"  {profile.Description}");
 
     var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask);
     double totalCollapses = res.TotalCollapses;

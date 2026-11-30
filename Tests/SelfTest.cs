@@ -103,6 +103,14 @@ public static class SelfTest
             var res = RunNetwork192();
             Check(res.TotalCollapses == 192L * 10, $"search collapses {res.TotalCollapses}");
         }),
+        ("truthcheck_shape", () =>
+        {
+            var res = RunNetwork192();
+            var t = TruthCheck.Run(res, truthRollouts: 60);
+            Check(t.Rows.Length == res.FilledCells + 1, "one row per elite plus the original");
+            Check(t.Rows.All(r => r.TrueRate >= 0 && r.TrueRate <= 1), "rates are rates");
+            Check(t.Rows.All(r => r.InRange is null), "nothing is audited yet");
+        }),
     ];
 
     /// <summary>Runs every test whose name contains <paramref name="filter"/>. Returns the number that failed.</summary>
