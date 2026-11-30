@@ -1506,7 +1506,7 @@ public static class WfrWebServer
         </div>
         <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px;flex-wrap:wrap">
           <button id="btnWatchCollapse" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Play the collapse back step by step">▶ Watch Collapse</button>
-          <button id="btnLivingMorph" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Continuously un-collapse & re-solve random patches live">∞ Living Morph</button>
+          <button id="btnLivingMorph" disabled style="padding:4px 10px;font-size:0.72rem;font-family:var(--mono)" title="Re-solves random patches of the map in a loop">∞ Living Morph</button>
         </div>
 
         <div class="pane" style="margin-top:12px">

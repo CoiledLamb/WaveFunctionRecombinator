@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <b>Wave Function Recombination</b> — an AC-4 N=3 Overlapping WFC Bitmap Compiler &amp; Local Studio.<br>
-  Turn rough 2–16 color sample PNGs into contradiction-free, topology-tuned WFC inputs with minimal pixel edits.
+  <b>Wave Function Recombination</b>: a compiler and local studio for N=3 overlapping WFC sample bitmaps.<br>
+  Give it a rough 2–16 color PNG and it makes the fewest pixel edits needed for the sample to collapse reliably.
 </p>
 
 <p align="center">
@@ -18,15 +18,15 @@
 
 ## What is WFR?
 
-Authoring `N=3` Overlapping Wave Function Collapse (WFC) sample bitmaps by hand is notoriously brittle: a single missing corner junction or accidental seam can drop pass rates to 0%, chop up road networks, or starve dungeon carving.
+Hand-drawn `N=3` overlapping Wave Function Collapse (WFC) samples break easily. One missing corner junction can take the pass rate to 0%, or split a road network in two.
 
-**WFR Studio** treats your hand-drawn sample PNG as a genome and evolves minimal, targeted pixel edits using multi-threaded **MAP-Elites** on top of an **AC-4 supporter-count `N=3` Overlapping WFC engine** (~500–860 exact collapses/sec on modern desktop CPUs, zero external NuGet dependencies):
+**WFR Studio** treats your sample PNG as a genome. It tries small pixel edits, tests each one by running real collapses, and keeps the best. The search is multi-threaded **MAP-Elites** on an **AC-4 overlapping WFC engine**, at roughly 500–860 collapses per second on a desktop CPU. No NuGet dependencies.
 
-- **Paintable Cyan Lock Masks:** Protect hero rooms, sprites, or silhouettes you refuse to let the compiler touch.
-- **5 Built-in Scoring Profiles (+ Custom JSON):** `repair`, `clusters`, `network`, `dungeon` (wall-rim rooms & corridors), and `warren` (masked canyon carving).
-- **Live Streaming Compilation:** Watch the pelagic MAP-Elites heatmap, best edited bitmap, and freshly collapsed preview evolve batch-by-batch in real time.
-- **39 Hand-Crafted Wall-Rim Dungeon Presets + Composer:** Browse categorized room clusters, corridor junctions, paired rooms, chambers, and loop rings—or multi-select and pack any mix into a custom composite sample.
-- **Interactive WFC Workbench:** Instant **Live 4× Consistency Check**, **`▶ Watch Collapse`** superposition crystallization playback, **`∞ Living Morph`** live patch resampling, and one-click **1:1 exact-palette PNG export** for solved inputs, composed samples, and generated maps.
+- **Lock masks.** Paint pixels cyan to protect hero rooms, sprites, or silhouettes you refuse to let the compiler touch.
+- **Five scoring profiles:** `repair`, `clusters`, `network`, `dungeon` (wall-rim rooms and corridors), and `warren` (masked canyon carving). Custom profiles load from JSON.
+- **Live compilation.** The heatmap, the best bitmap so far, and a sample collapse update as each batch finishes.
+- **39 hand-drawn dungeon presets:** room clusters, corridor junctions, paired rooms, chambers, and loop rings. Load one, or pick several and pack them into one sample.
+- **A workbench for checking results.** Roll four fresh maps, play a collapse back step by step (`▶ Watch Collapse`), and re-solve random patches in a loop (`∞ Living Morph`). The solved sample, a composed sample, and any generated map each save as a 1:1 PNG in the original palette.
 
 ## How It Works
 
@@ -34,21 +34,21 @@ Under the hood, WFR runs a tight three-step evolutionary loop across all your CP
 
 1. **Mutate:** Copies your input sprite (skipping any cyan-locked pixels) and tries simple targeted edits—flipping a pixel, copying a `3×3` patch from elsewhere in the image, or punching a clean doorway.
 2. **Stress-test with AC-4 WFC:** Extracts every `3×3` pattern from that edited sprite and rolls a batch of fast Wave Function Collapse maps on random seeds, scoring pass rate, connectivity, room/island sizes, and fidelity to your original art.
-3. **Sort with MAP-Elites:** Places the edited sprite into a clickable 2D grid indexed by two traits (such as floor coverage vs. connectivity). If it outscores whatever is currently in that slot, it takes over—and future batches mutate from the winners already on the grid. Because **MAP-Elites** is a quality-diversity algorithm, you get a whole clickable palette of distinct working variations rather than just one "best" answer.
+3. **Sort with MAP-Elites:** Places the edited sprite into a clickable 2D grid indexed by two traits (such as floor coverage vs. connectivity). If it outscores whatever is currently in that slot, it takes over—and future batches mutate from the winners already on the grid. **MAP-Elites** keeps the best candidate in every slot, so you finish with a grid of different working variations to pick from.
 
 ---
 
 ## In Action
 
-### Live AC-4 Crystallization (`cluster_01`)
-Watching a wall-rim dungeon preset crystallize directly out of blended superposition haze via `▶ Watch Collapse`:
+### Watching a collapse (`cluster_01`)
+A wall-rim dungeon preset resolving step by step, recorded with `▶ Watch Collapse`:
 
 <p align="center">
   <img src="docs/images/cluster_01_collapse.gif" alt="cluster_01 Live AC-4 Collapse Crystallization" width="540">
 </p>
 
-### Connected Road Web (`--profile network`)
-**Before (top)** vs. **After (bottom)** on `road_web_2color` — **7 px edited**, single-web connectivity **`49.7% → 98.3%`**, `100%` pass in `5.95s` (red outlines show the exact pixels edited and newly unlocked `3×3` patterns):
+### Connected road web (`--profile network`)
+Before (top) and after (bottom) on `road_web_2color`. Seven edited pixels took single-web connectivity from 49.7% to 98.3%, with a 100% pass rate, in 5.95 s. Red outlines mark the edited pixels and the `3×3` patterns they unlocked.
 
 <p align="center">
   <img src="docs/images/road_network_before_after.png" alt="Road Web Before and After" width="880">
@@ -62,7 +62,7 @@ Watching a wall-rim dungeon preset crystallize directly out of blended superposi
 Download the latest zip/archive for your OS from the **Releases** page, unzip, and double-click **`WfrQud.exe`** (Windows) or run **`./WfrQud`** (macOS/Linux)—it automatically starts WFR Studio and opens `http://localhost:5050/` in your browser.
 
 ### Option B — Run from Source
-Requires the [.NET 9.0 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) (zero third-party packages required):
+Requires the [.NET 9.0 SDK](https://dotnet.microsoft.com/download/dotnet/9.0). No other packages.
 
 - **Windows:** Double-click `Launch WFR Studio.bat`
 - **macOS / Linux:** `chmod +x launch.sh && ./launch.sh`
