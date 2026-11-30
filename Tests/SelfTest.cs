@@ -154,22 +154,6 @@ public static class SelfTest
 
     private static int IndexOf(IndexedBitmap b, PngRenderer.Rgba c) => Array.IndexOf(b.Palette, c);
 
-    /// <summary>The wall-rim check as it was before #14: bg must be 0 and floor must be 1.</summary>
-    private static bool LegacyWallRim(byte[] px, int w, int h, int k, byte bg)
-    {
-        if (k < 3 || bg != 0) return false;
-        int floor = 0, touch = 0;
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-            {
-                int i = y * w + x;
-                if (px[i] != 1) continue;
-                floor++;
-                if ((x > 0 && px[i - 1] == 0) || (x + 1 < w && px[i + 1] == 0) || (y > 0 && px[i - w] == 0) || (y + 1 < h && px[i + w] == 0)) touch++;
-            }
-        return floor >= 8 && (double)touch / floor < 0.08;
-    }
-
     private static CanyonMask AllCarvable(int w, int h)
         => new("t", w, h, new MaskCell[w * h], Enumerable.Repeat('.', w * h).ToArray(), new int[w * h], 0, w * h);
 
@@ -421,7 +405,8 @@ public static class SelfTest
             Check(wall == 1 && floor == 2, $"fixture is luminance-swapped (wall {wall}, floor {floor})");
             var r = ColorRoles.Infer(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex);
             Check(r.Floor == floor && r.Wall == wall, $"floor {floor} wall {wall}, got floor {r.Floor} wall {r.Wall}");
-            Check(UniversalMetrics.IsWallRimEncoding(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex), "reads as wall-rim");
+            Check(!ColorRoles.Resolve(false, -1, -1, b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex).WallRim,
+                "open profiles get no floor or wall");
         }),
         ("roles_dark_floor_light_wall", () =>
         {
@@ -462,20 +447,41 @@ public static class SelfTest
             var bgRun = WfrCompiler.Run(b, profile with { BgColor = 1 }, iterations: 64, rolloutsPerCandidate: 4, quiet: true, confirmRollouts: 0, auditRollouts: 0);
             Check(bgRun.Original.BackgroundColorIndex == 1, "bg override applies");
         }),
-        ("roles_match_legacy_on_inputs", () =>
+        ("roles_presets_read_floor_1_wall_2", () =>
         {
-            // Where the old check could answer (bg 0), the shape-based one agrees on every bundled input and preset.
-            int rims = 0, total = 0;
-            foreach (var b in BundledInputs())
+            // Every bundled dungeon preset is black rock, grey floor, white wall rim.
+            int total = 0;
+            foreach (var f in Directory.GetFiles(Path.Combine(Root(), "presets"), "*.png", SearchOption.AllDirectories).OrderBy(f => f))
             {
+                var b = PngDecoder.LoadIndexedPng(f, autoCropBorder: false);
+                var r = ColorRoles.Resolve(true, -1, -1, b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex);
                 total++;
-                if (b.BackgroundColorIndex != 0) continue;
-                bool legacy = LegacyWallRim(b.Pixels, b.Width, b.Height, b.Palette.Length, 0);
-                var r = ColorRoles.Infer(b.Pixels, b.Width, b.Height, b.Palette.Length, 0);
-                Check(r.WallRim == legacy, $"{b.Name}: legacy {legacy}, now {r.WallRim} (floor {r.Floor} wall {r.Wall}, k {b.Palette.Length}, {string.Join(" ", b.Palette)})");
-                if (legacy) { rims++; Check(r.Floor == 1, $"{b.Name}: floor stays 1, got {r.Floor}"); }
+                Check(r.Floor == 1 && r.Wall == 2, $"{b.Name}: floor {r.Floor} wall {r.Wall}");
             }
-            Console.WriteLine($"    {total} bitmaps, {rims} wall-rim");
+            Check(total >= 30, $"found the presets ({total})");
+            Console.WriteLine($"    {total} presets");
+        }),
+        ("warren_folded_into_dungeon", () =>
+        {
+            bool threw = false;
+            try { WfrQud.Profiles.ProfileLibrary.Resolve("warren", 9, 45, null, null, null); }
+            catch (ArgumentException e) { threw = true; Check(e.Message.Contains("--canyon"), e.Message); }
+            Check(threw, "warren is gone and says where it went");
+            threw = false;
+            try { WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null, canyon: true); }
+            catch (ArgumentException) { threw = true; }
+            Check(threw, "canyon carving needs a wall-rim profile");
+            var p = WfrQud.Profiles.ProfileLibrary.Resolve("dungeon", 9, 45, null, null, null, canyon: true);
+            Check(p.Mode == "canyon" && p.WallRim, "dungeon --canyon");
+        }),
+        ("dungeon_in_canyon_runs", () =>
+        {
+            var b = LoadArt(DungeonArt, c => c == '#' ? Rock : c == 'W' ? DarkWall : Sandstone);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("dungeon", 4, 30, null, null, null, canyon: true) with { AutoCropBorder = false };
+            var r = WfrCompiler.Run(b, profile, [AllCarvable(24, 16)], iterations: 32, rolloutsPerCandidate: 4, quiet: true, confirmRollouts: 0, auditRollouts: 0);
+            Check(r.Profile.FloorColor == IndexOf(b, Sandstone), $"floor from dungeon's resolve, got {r.Profile.FloorColor}");
+            Check(r.OriginalEval.Valid, "the original carves");
+            Check(r.FilledCells > 0, "grid gets cells");
         }),
 
         // ---- #15 symmetry-aware motifs, wrapped novelty mask -----------------------------
