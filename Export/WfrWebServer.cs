@@ -313,7 +313,6 @@ public static class WfrWebServer
             {
                 int defIters = Environment.ProcessorCount >= 16 ? 640 : (Environment.ProcessorCount >= 8 ? 384 : 256);
                 string page = UiHtml
-                    .Replace("__DEFAULT_HOSTPOOL__", JsonSerializer.Serialize(defaultHostpool ?? ""))
                     .Replace("__DEFAULT_ITERS__", defIters.ToString())
                     .Replace("__THREADS__", Environment.ProcessorCount.ToString())
                     .Replace("__WFR_TOKEN__", JsonSerializer.Serialize(SessionToken));
@@ -1797,14 +1796,6 @@ public static class WfrWebServer
         </div>
       </details>
 
-      <div class="checks" id="canyonRow" style="display:none;margin-bottom:10px">
-        <label><input type="checkbox" id="chkCanyon"> carve into qud canyons</label>
-      </div>
-      <div class="field" id="hostpoolRow" style="display:none;margin-bottom:10px">
-        <label for="inHostpool">qud hostpool folder (optional)</label>
-        <input type="text" id="inHostpool">
-      </div>
-
       <button class="primary" id="btnRun">compile</button>
       <div class="prog-wrap" id="progWrap"><div class="prog-fill" id="progFill"></div></div>
       <div class="status" id="status" role="status" aria-live="polite"></div>
@@ -1865,7 +1856,6 @@ public static class WfrWebServer
 </div>
 
 <script>
-const DEFAULT_HOSTPOOL = __DEFAULT_HOSTPOOL__;
 const WFR_TOKEN = __WFR_TOKEN__;
 // Every POST carries the per-run token the server baked into this page.
 function postApi(url, body, opts = {}) {
@@ -1873,7 +1863,6 @@ function postApi(url, body, opts = {}) {
   if (typeof body === 'string') headers['Content-Type'] = 'application/json';
   return fetch(url, { method: 'POST', headers, body, signal: opts.signal });
 }
-document.getElementById('inHostpool').value = DEFAULT_HOSTPOOL;
 
 let currentBmp = null;   // { name, width, height, pixels, palette, bgColor }
 let lockMask = [];
@@ -1982,7 +1971,6 @@ function loadBitmapIntoEditor(b) {
   if (b.recommendedSym) document.getElementById('selSym').value = String(b.recommendedSym);
   if (b.recommendedGround !== undefined) selG.value = String(b.recommendedGround);
   if (b.recommendedPerIn !== undefined) document.getElementById('chkPerIn').checked = !!b.recommendedPerIn;
-  toggleHostpool();
   renderSwatches();
   drawLockEditor();
   scheduleJunctionCheck();
@@ -2750,16 +2738,6 @@ document.getElementById('btnClearLock').onclick = () => {
   drawLockEditor();
 };
 
-function canyonOn() {
-  return document.getElementById('selProfile').value === 'dungeon' && document.getElementById('chkCanyon').checked;
-}
-function toggleHostpool() {
-  document.getElementById('canyonRow').style.display =
-    document.getElementById('selProfile').value === 'dungeon' ? 'block' : 'none';
-  document.getElementById('hostpoolRow').style.display = canyonOn() ? 'block' : 'none';
-}
-document.getElementById('selProfile').onchange = toggleHostpool;
-document.getElementById('chkCanyon').onchange = toggleHostpool;
 
 // Drag-and-drop PNG upload
 const dz = document.getElementById('dropzone');
@@ -3084,7 +3062,6 @@ document.getElementById('btnRun').onclick = async () => {
       bgColor: currentBmp.bgColor,
       lockMask: lockMask,
       profile: document.getElementById('selProfile').value,
-      canyon: canyonOn(),
       symmetry: Number(document.getElementById('selSym').value),
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
@@ -3098,8 +3075,7 @@ document.getElementById('btnRun').onclick = async () => {
       maxSize: Number(document.getElementById('inMaxSize').value),
       maxDiffs: Number(document.getElementById('inMaxDiffs').value),
       genW: Number(document.getElementById('inGenW').value),
-      genH: Number(document.getElementById('inGenH').value),
-      hostpoolDir: document.getElementById('inHostpool').value
+      genH: Number(document.getElementById('inGenH').value)
     };
     const resp = await postApi('/api/compile-stream', JSON.stringify(payload), { signal: ctl.signal });
     if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
@@ -3212,7 +3188,6 @@ async function runSizeCheck() {
     const payload = {
       width: D.bw, height: D.bh, pixels: c.bitmap, palette: D.palette, bgColor: D.bgColor,
       profile: document.getElementById('selProfile').value,
-      canyon: canyonOn(),
       symmetry: Number(document.getElementById('selSym').value),
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
@@ -3584,7 +3559,6 @@ async function runReroll(useSolved) {
       colorCount: lastResult.palette.length,
       bgColor: lastResult.bgColor ?? 0,
       profile: document.getElementById('selProfile').value,
-      canyon: canyonOn(),
       symmetry: Number(document.getElementById('selSym').value),
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
@@ -3593,8 +3567,7 @@ async function runReroll(useSolved) {
       wallColor: lastResult.wallColor ?? -1,
       genW: Number(document.getElementById('inGenW').value),
       genH: Number(document.getElementById('inGenH').value),
-      count: 4,
-      hostpoolDir: document.getElementById('inHostpool').value
+      count: 4
     };
     const resp = await postApi('/api/reroll', JSON.stringify(payload));
     const data = await resp.json();
