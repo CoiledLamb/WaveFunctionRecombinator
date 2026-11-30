@@ -25,6 +25,11 @@ public sealed record WfrEval(
     public int Passes { get; init; }
     /// <summary>True once the numbers come from the post-search audit's fresh rolls.</summary>
     public bool Audited { get; init; }
+    /// <summary>
+    /// Per model pattern id: how often it was involved in a contradiction during this eval's failed
+    /// rolls (<see cref="ContradictionLog.PatternHits"/>). Null when every roll passed or nothing was logged.
+    /// </summary>
+    public int[]? PatternHits { get; init; }
 }
 
 public sealed record WfrElite(
@@ -32,7 +37,14 @@ public sealed record WfrElite(
     int BinY,
     byte[] Pixels,
     WfrEval Eval
-);
+)
+{
+    /// <summary>
+    /// Cumulative mutation weights over the bitmap's cells (row-major), from where this bitmap's own
+    /// rolls contradicted. Null means mutate uniformly (no contradictions seen, or bias is off).
+    /// </summary>
+    public double[]? HeatCdf { get; init; }
+}
 
 public sealed record WfrProgressCell(int Bx, int By, double Fitness);
 
@@ -107,6 +119,11 @@ public sealed record EvalContext(
 /// </summary>
 public static class WfrCompiler
 {
+    /// <summary>Chance that a mutation op aims at a contradiction hotspot instead of a uniform cell (issue #6).</summary>
+    public const double DefaultHeatBias = 0.5;
+    /// <summary>Master seed of the search (the golden selftest numbers come from this one).</summary>
+    public const ulong DefaultSeed = 20261128UL;
+
     public static WfrCompileResult Run(
         IndexedBitmap inputBitmap,
         ProfileTargetConfig profile,
@@ -119,7 +136,9 @@ public static class WfrCompiler
         Action<WfrProgressSnapshot>? onProgress = null,
         int confirmRollouts = 20,
         int auditRollouts = 100,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        double heatBias = DefaultHeatBias,
+        ulong seed = DefaultSeed)
     {
         // Cancellation is checked between batches and by every parallel loop, so a stopped run
         // frees the cores within one batch instead of finishing the whole search.
@@ -167,7 +186,12 @@ public static class WfrCompiler
 
         var baseWs = new OverlappingWorkspace();
         var baseRng = new FastRng(0x5017E_0001UL);
+        bool useHeat = heatBias > 0;
+        if (useHeat) baseWs.Contradictions = new ContradictionLog();
         var origEval = EvaluateCandidate(ctx, orig, rolloutsPerCandidate, ref baseRng, baseWs, captureMedianSample: true);
+        var heatWs = useHeat ? new DeadPatternWorkspace() : null;
+        double[]? HeatFor(byte[] pixels, params int[]?[] hits)
+            => useHeat ? BuildHeatCdf(ctx, pixels, lockMask, heatWs!, hits) : null;
 
         if (!quiet)
         {
@@ -189,17 +213,20 @@ public static class WfrCompiler
             totalCollapses += seedEval.Rolls;
         }
 
+        // Where the original's own rolls contradict: mutations of the original aim there first.
+        double[]? origHeat = HeatFor(orig, origEval.PatternHits, ReferenceEquals(seedEval, origEval) ? null : seedEval.PatternHits);
+
         if (seedEval.Valid)
         {
             int bx = ToBin(seedEval.AxisX, profile.MinX, profile.MaxX, bxCount);
             int by = ToBin(seedEval.AxisY, profile.MinY, profile.MaxY, byCount);
-            var el = new WfrElite(bx, by, (byte[])orig.Clone(), seedEval);
+            var el = new WfrElite(bx, by, (byte[])orig.Clone(), seedEval) { HeatCdf = origHeat };
             archive[bx, by] = el;
             filled.Add(el);
         }
 
         var sw = Stopwatch.StartNew();
-        var masterRng = new FastRng(20261128UL);
+        var masterRng = new FastRng(seed);
         int evaluated = 0;
         int remaining = iterations;
         int batchIdx = 0;
@@ -284,13 +311,13 @@ public static class WfrCompiler
                 if (batchIdx == 0 || filled.Count == 0 || mrng.NextDouble() < 0.12)
                 {
                     int ops = 1 + mrng.NextInt(batchIdx == 0 ? 8 : 4);
-                    candidates[i] = MutateGeneral(orig, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.WallColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng);
+                    candidates[i] = MutateGeneral(orig, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.WallColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng, origHeat, heatBias);
                 }
                 else
                 {
                     var parent = filled[mrng.NextInt(filled.Count)];
                     int ops = 1 + mrng.NextInt(4);
-                    candidates[i] = MutateGeneral(parent.Pixels, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.WallColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng);
+                    candidates[i] = MutateGeneral(parent.Pixels, orig, lockMask, bw, bh, kColors, bg, profile.FloorColor, profile.WallColor, profile.KeepSolidBorder, ops, maxDiffs, ref mrng, parent.HeatCdf, heatBias);
                 }
             }
 
@@ -299,7 +326,7 @@ public static class WfrCompiler
                 0,
                 count,
                 po,
-                () => new OverlappingWorkspace(),
+                () => new OverlappingWorkspace { Contradictions = useHeat ? new ContradictionLog() : null },
                 (i, _, ws) =>
                 {
                     var rng = new FastRng(seeds[i]);
@@ -324,7 +351,7 @@ public static class WfrCompiler
                     int by = ToBin(ev.AxisY, profile.MinY, profile.MaxY, byCount);
                     var existing = archive[bx, by];
                     if (existing is null || ev.Fitness > existing.Eval.Fitness)
-                        archive[bx, by] = new WfrElite(bx, by, candidates[i], ev);
+                        archive[bx, by] = new WfrElite(bx, by, candidates[i], ev) { HeatCdf = HeatFor(candidates[i], ev.PatternHits) };
                 }
             }
             else
@@ -358,7 +385,7 @@ public static class WfrCompiler
                     0,
                     toConfirm.Count,
                     po,
-                    () => new OverlappingWorkspace(),
+                    () => new OverlappingWorkspace { Contradictions = useHeat ? new ContradictionLog() : null },
                     (k, _, ws) =>
                     {
                         int i = toConfirm[k];
@@ -379,7 +406,10 @@ public static class WfrCompiler
                     int by = ToBin(cev.AxisY, profile.MinY, profile.MaxY, byCount);
                     var existing = archive[bx, by];
                     if (existing is null || cev.Fitness > existing.Eval.Fitness)
-                        archive[bx, by] = new WfrElite(bx, by, candidates[toConfirm[k]], cev);
+                    {
+                        int i = toConfirm[k];
+                        archive[bx, by] = new WfrElite(bx, by, candidates[i], cev) { HeatCdf = HeatFor(candidates[i], evals[i].PatternHits, cev.PatternHits) };
+                    }
                 }
             }
 
@@ -764,6 +794,8 @@ public static class WfrCompiler
 
         int totalRuns = isCanyon ? Math.Max(canyons!.Length, rollouts) : rollouts;
         var captured = captureMedianSample ? new List<(double Score, byte[] Sym)>() : null;
+        var log = ws.Contradictions;
+        log?.Reset();
 
         for (int r = 0; r < totalRuns; r++)
         {
@@ -813,8 +845,15 @@ public static class WfrCompiler
         int diffs = 0;
         for (int i = 0; i < bitmap.Length; i++) if (bitmap[i] != original[i]) diffs++;
 
+        int[]? hits = null;
+        if (log is { Count: > 0 })
+        {
+            hits = log.PatternHits();
+            if (hits.Length > model.PatternCount) Array.Resize(ref hits, model.PatternCount);
+        }
+
         if (successes == 0 || breaches > 0)
-            return new WfrEval(false, -1, 0, 0, model.PatternCount, diffs, 0, new(), [], genW, genH, []) { Rolls = totalRuns, Passes = successes };
+            return new WfrEval(false, -1, 0, 0, model.PatternCount, diffs, 0, new(), [], genW, genH, []) { Rolls = totalRuns, Passes = successes, PatternHits = hits };
 
         double succRate = (double)successes / totalRuns;
         double avgFg = sumFg / successes;
@@ -879,7 +918,7 @@ public static class WfrCompiler
             sampleLbl = ["Original Median Rollout"];
         }
 
-        return new WfrEval(true, fitness, axisX, axisY, model.PatternCount, diffs, succRate, metrics, sampleArr, genW, genH, sampleLbl) { Rolls = totalRuns, Passes = successes };
+        return new WfrEval(true, fitness, axisX, axisY, model.PatternCount, diffs, succRate, metrics, sampleArr, genW, genH, sampleLbl) { Rolls = totalRuns, Passes = successes, PatternHits = hits };
     }
 
     private static byte[] MutateGeneral(
@@ -895,7 +934,9 @@ public static class WfrCompiler
         bool keepSolidBorder,
         int ops,
         int? maxDiffs,
-        ref FastRng rng)
+        ref FastRng rng,
+        double[]? heatCdf = null,
+        double heatBias = 0)
     {
         var child = (byte[])parent.Clone();
         int pad = keepSolidBorder ? 1 : 0;
@@ -919,6 +960,17 @@ public static class WfrCompiler
             double mode = rng.NextDouble();
             int x = minX + rng.NextInt(Math.Max(1, maxX - minX));
             int y = minY + rng.NextInt(Math.Max(1, maxY - minY));
+            // Aim at a contradiction hotspot instead (issue #6). Only draws extra random numbers when
+            // there is heat, so a parent whose rolls all pass mutates exactly as before.
+            bool aimed = false;
+            if (heatCdf is not null && rng.NextDouble() < heatBias)
+            {
+                int hot = PickWeighted(heatCdf, rng.NextDouble());
+                // A hot cell is the centre of a 3x3 window; any pixel of the window can be the fix.
+                x = Math.Clamp(hot % w + rng.NextInt(3) - 1, minX, maxX - 1);
+                y = Math.Clamp(hot / w + rng.NextInt(3) - 1, minY, maxY - 1);
+                aimed = true;
+            }
             int idx = y * w + x;
 
             if (floorColor >= 0 && floorColor < kColors && kColors >= 3 && mode < 0.24)
@@ -1001,6 +1053,12 @@ public static class WfrCompiler
                 int sy = minY + rng.NextInt(maxY - minY - 2);
                 int tx = minX + rng.NextInt(maxX - minX - 2);
                 int ty = minY + rng.NextInt(maxY - minY - 2);
+                if (aimed)
+                {
+                    // Paste the patch over the hotspot instead of anywhere.
+                    tx = Math.Clamp(x - 1, minX, maxX - 3);
+                    ty = Math.Clamp(y - 1, minY, maxY - 3);
+                }
                 for (int dy = 0; dy < 3; dy++)
                     for (int dx = 0; dx < 3; dx++)
                         patch[dy * 3 + dx] = child[(sy + dy) * w + (sx + dx)];
@@ -1085,6 +1143,69 @@ public static class WfrCompiler
         }
 
         return child;
+    }
+
+    /// <summary>
+    /// Turns contradiction hits from <paramref name="pixels"/>' own rolls into cumulative mutation weights
+    /// per sample cell: each cell weighs the hits of the 3x3 window centred on it (all symmetry variants).
+    /// Seam-only windows (periodic input) get a small extra nudge. Locked cells weigh 0. Returns null when
+    /// there were no hits, the pattern ids can't be mapped back, or every hot cell is locked.
+    /// </summary>
+    internal static double[]? BuildHeatCdf(EvalContext ctx, byte[] pixels, bool[]? lockMask, DeadPatternWorkspace dws, params int[]?[] hitSets)
+    {
+        int[]? hits = null;
+        foreach (var h in hitSets)
+        {
+            if (h is null) continue;
+            if (hits is null) { hits = (int[])h.Clone(); continue; }
+            if (h.Length > hits.Length) Array.Resize(ref hits, h.Length);
+            for (int i = 0; i < h.Length; i++) hits[i] += h[i];
+        }
+        if (hits is null) return null;
+
+        var p = ctx.Profile;
+        var report = StaticDeadPatterns.Analyze(pixels, ctx.Bw, ctx.Bh, p.Symmetry, p.PeriodicInput, dws);
+        // The report numbers patterns the way Compile does; if the counts differ (pattern cap) the ids
+        // can't be trusted, so fall back to uniform.
+        if (report.Codes.Length < hits.Length) return null;
+        var heat = report.CellHeat(hits);
+
+        double total = 0;
+        int seam = 0;
+        for (int i = 0; i < heat.Length; i++)
+        {
+            if (lockMask is not null && lockMask[i]) { heat[i] = 0; continue; }
+            total += heat[i];
+            if (report.CellPattern[i] >= 0 && report.SeamOnly[report.CellPattern[i]]) seam++;
+        }
+        if (total <= 0) return null;
+
+        // Seam-only windows are junctions nobody drew; give them a tenth of the runtime heat between them.
+        double seamBonus = seam > 0 ? 0.1 * total / seam : 0;
+        double run = 0;
+        for (int i = 0; i < heat.Length; i++)
+        {
+            if (lockMask is null || !lockMask[i])
+            {
+                int pid = report.CellPattern[i];
+                if (pid >= 0 && report.SeamOnly[pid]) heat[i] += seamBonus;
+            }
+            run += heat[i];
+            heat[i] = run;
+        }
+        return heat;
+    }
+
+    private static int PickWeighted(double[] cdf, double u)
+    {
+        double target = u * cdf[^1];
+        int lo = 0, hi = cdf.Length - 1;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >> 1;
+            if (cdf[mid] > target) hi = mid; else lo = mid + 1;
+        }
+        return lo;
     }
 
     private static int ToBin(double value, double min, double max, int bins)
