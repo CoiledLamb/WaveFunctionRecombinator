@@ -17,7 +17,15 @@ public sealed record WfrEval(
     int SampleWidth,
     int SampleHeight,
     string[] SampleLabels
-);
+)
+{
+    /// <summary>Collapses attempted for this eval (0 when the sample never compiled to a model).</summary>
+    public int Rolls { get; init; }
+    /// <summary>Collapses that finished without a contradiction.</summary>
+    public int Passes { get; init; }
+    /// <summary>True once the numbers come from the post-search audit's fresh rolls.</summary>
+    public bool Audited { get; init; }
+}
 
 public sealed record WfrElite(
     int BinX,
@@ -63,7 +71,30 @@ public sealed record WfrCompileResult(
     int TotalEvaluated,
     TimeSpan Elapsed,
     CanyonMask[]? Canyons
-);
+)
+{
+    /// <summary>Everything needed to re-measure a bitmap the way the search measured it.</summary>
+    public EvalContext Context { get; init; } = null!;
+    /// <summary>Every WFC collapse the run attempted (screening, confirm and audit).</summary>
+    public long TotalCollapses { get; init; }
+}
+
+/// <summary>Pass rate at one output size. <see cref="Clamped"/> means the size was shrunk to fit the solver.</summary>
+public sealed record SizePoint(int Width, int Height, PassRange Pass, bool Clamped);
+
+/// <summary>The fixed inputs of <c>EvaluateCandidate</c>, so it can be called outside <c>Run</c>.</summary>
+public sealed record EvalContext(
+    byte[] Orig,
+    int OrigPatterns,
+    int Bw,
+    int Bh,
+    int Colors,
+    byte Bg,
+    Dictionary<int, double> TargetMotifs,
+    double[] TargetHist,
+    ProfileTargetConfig Profile,
+    CanyonMask[]? Canyons,
+    bool WallRim);
 
 /// <summary>
 /// General-purpose WFR (Wave Function Recombination) Bitmap Compiler.
@@ -81,7 +112,9 @@ public static class WfrCompiler
         int? maxDiffs = null,
         bool[]? lockMask = null,
         bool quiet = false,
-        Action<WfrProgressSnapshot>? onProgress = null)
+        Action<WfrProgressSnapshot>? onProgress = null,
+        int confirmRollouts = 20,
+        int auditRollouts = 100)
     {
         // Only auto-crop if no explicit lock mask was provided (so mask coordinates stay 1:1 aligned!)
         var subject = (profile.AutoCropBorder && lockMask is null)
@@ -109,9 +142,12 @@ public static class WfrCompiler
         var origModel = OverlappingModel3x3.Compile(orig, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
         int origPatterns = origModel?.PatternCount ?? 300;
 
+        var ctx = new EvalContext(orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, canyons, isWallRim);
+        long totalCollapses = 0;
+
         var baseWs = new OverlappingWorkspace();
         var baseRng = new FastRng(0x5017E_0001UL);
-        var origEval = EvaluateCandidate(orig, orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, canyons, isWallRim, rolloutsPerCandidate, ref baseRng, baseWs, captureMedianSample: true);
+        var origEval = EvaluateCandidate(ctx, orig, rolloutsPerCandidate, ref baseRng, baseWs, captureMedianSample: true);
 
         if (!quiet)
         {
@@ -123,11 +159,21 @@ public static class WfrCompiler
         var archive = new WfrElite?[bxCount, byCount];
         var filled = new List<WfrElite>();
 
-        if (origEval.Valid)
+        // The original seeds the grid. With confirm on, it is held to the same rule as every
+        // candidate: its slot is decided, and its score stored, from fresh confirm rolls.
+        var seedEval = origEval;
+        if (confirmRollouts > 0 && origEval.Valid)
         {
-            int bx = ToBin(origEval.AxisX, profile.MinX, profile.MaxX, bxCount);
-            int by = ToBin(origEval.AxisY, profile.MinY, profile.MaxY, byCount);
-            var el = new WfrElite(bx, by, (byte[])orig.Clone(), origEval);
+            var cRng = new FastRng(0x5017E_0001UL ^ 0x9E3779B97F4A7C15UL);
+            seedEval = EvaluateCandidate(ctx, orig, confirmRollouts, ref cRng, baseWs, captureMedianSample: false);
+            totalCollapses += seedEval.Rolls;
+        }
+
+        if (seedEval.Valid)
+        {
+            int bx = ToBin(seedEval.AxisX, profile.MinX, profile.MaxX, bxCount);
+            int by = ToBin(seedEval.AxisY, profile.MinY, profile.MaxY, byCount);
+            var el = new WfrElite(bx, by, (byte[])orig.Clone(), seedEval);
             archive[bx, by] = el;
             filled.Add(el);
         }
@@ -235,23 +281,83 @@ public static class WfrCompiler
                 (i, _, ws) =>
                 {
                     var rng = new FastRng(seeds[i]);
-                    evals[i] = EvaluateCandidate(candidates[i], orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, canyons, isWallRim, rolloutsPerCandidate, ref rng, ws, captureMedianSample: false);
+                    evals[i] = EvaluateCandidate(ctx, candidates[i], rolloutsPerCandidate, ref rng, ws, captureMedianSample: false);
                     return ws;
                 },
                 _ => { }
             );
 
-            for (int i = 0; i < count; i++)
-            {
-                evaluated++;
-                var ev = evals[i];
-                if (!ev.Valid) continue;
+            for (int i = 0; i < count; i++) totalCollapses += evals[i].Rolls;
 
-                int bx = ToBin(ev.AxisX, profile.MinX, profile.MaxX, bxCount);
-                int by = ToBin(ev.AxisY, profile.MinY, profile.MaxY, byCount);
-                var existing = archive[bx, by];
-                if (existing is null || ev.Fitness > existing.Eval.Fitness)
-                    archive[bx, by] = new WfrElite(bx, by, candidates[i], ev);
+            if (confirmRollouts <= 0)
+            {
+                // Single-pass promotion: the screening score decides and is stored.
+                for (int i = 0; i < count; i++)
+                {
+                    evaluated++;
+                    var ev = evals[i];
+                    if (!ev.Valid) continue;
+
+                    int bx = ToBin(ev.AxisX, profile.MinX, profile.MaxX, bxCount);
+                    int by = ToBin(ev.AxisY, profile.MinY, profile.MaxY, byCount);
+                    var existing = archive[bx, by];
+                    if (existing is null || ev.Fitness > existing.Eval.Fitness)
+                        archive[bx, by] = new WfrElite(bx, by, candidates[i], ev);
+                }
+            }
+            else
+            {
+                // 1. Which candidates would take their screening cell? Walk the batch in order the way
+                //    single-pass promotion would, so a later candidate has to beat an earlier one.
+                var shadow = new double?[bxCount, byCount];
+                for (int y = 0; y < byCount; y++)
+                    for (int x = 0; x < bxCount; x++)
+                        shadow[x, y] = archive[x, y]?.Eval.Fitness;
+
+                var toConfirm = new List<int>();
+                for (int i = 0; i < count; i++)
+                {
+                    evaluated++;
+                    var ev = evals[i];
+                    if (!ev.Valid) continue;
+                    int bx = ToBin(ev.AxisX, profile.MinX, profile.MaxX, bxCount);
+                    int by = ToBin(ev.AxisY, profile.MinY, profile.MaxY, byCount);
+                    if (shadow[bx, by] is null || ev.Fitness > shadow[bx, by])
+                    {
+                        shadow[bx, by] = ev.Fitness;
+                        toConfirm.Add(i);
+                    }
+                }
+
+                // 2. Re-roll each on fresh seeds. Only these rolls decide, and only these get stored:
+                //    the screening rolls were picked for being high, so they would bias the score upward.
+                var confirms = new WfrEval[toConfirm.Count];
+                Parallel.For(
+                    0,
+                    toConfirm.Count,
+                    () => new OverlappingWorkspace(),
+                    (k, _, ws) =>
+                    {
+                        int i = toConfirm[k];
+                        var rng = new FastRng(seeds[i] ^ 0x9E3779B97F4A7C15UL);
+                        confirms[k] = EvaluateCandidate(ctx, candidates[i], confirmRollouts, ref rng, ws, captureMedianSample: false);
+                        return ws;
+                    },
+                    _ => { }
+                );
+
+                // 3. Apply in batch order, binned by the confirm axes.
+                for (int k = 0; k < toConfirm.Count; k++)
+                {
+                    var cev = confirms[k];
+                    totalCollapses += cev.Rolls;
+                    if (!cev.Valid) continue;
+                    int bx = ToBin(cev.AxisX, profile.MinX, profile.MaxX, bxCount);
+                    int by = ToBin(cev.AxisY, profile.MinY, profile.MaxY, byCount);
+                    var existing = archive[bx, by];
+                    if (existing is null || cev.Fitness > existing.Eval.Fitness)
+                        archive[bx, by] = new WfrElite(bx, by, candidates[toConfirm[k]], cev);
+                }
             }
 
             filled.Clear();
@@ -351,7 +457,147 @@ public static class WfrCompiler
             _ => { }
         );
 
-        return new WfrCompileResult(subject, lockMask, profile, origEval, archive, filled.Count, evaluated, sw.Elapsed, previewCanyons);
+        var result = new WfrCompileResult(subject, lockMask, profile, origEval, archive, filled.Count, evaluated, sw.Elapsed, previewCanyons)
+        {
+            Context = ctx,
+            TotalCollapses = totalCollapses,
+        };
+
+        if (auditRollouts > 0)
+        {
+            EmitProgress("auditing");
+            result = Audit(result, auditRollouts);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Re-measures every elite, then the original, on <paramref name="rollouts"/> fresh collapses and
+    /// reports those numbers instead of the search-time ones. Never changes which elite owns a slot,
+    /// and keeps an elite even when it passes none of its audit rolls (it is reported as 0%).
+    /// Elites go best search fitness first, so a caller streaming <paramref name="onAudited"/> shows
+    /// the ones people look at first; the original comes last, as <c>onAudited(null)</c>.
+    /// </summary>
+    public static WfrCompileResult Audit(
+        WfrCompileResult res,
+        int rollouts,
+        Action<WfrElite?>? onAudited = null,
+        Func<byte[], ulong, WfrEval>? measure = null)
+    {
+        measure ??= (pixels, seed) => Measure(res.Context, pixels, rollouts, seed);
+        int binsX = res.Profile.BinsX, binsY = res.Profile.BinsY;
+        var archive = (WfrElite?[,])res.Archive.Clone();
+
+        var order = new List<WfrElite>();
+        for (int y = 0; y < binsY; y++)
+            for (int x = 0; x < binsX; x++)
+                if (archive[x, y] is { } el) order.Add(el);
+        order = order.OrderByDescending(e => e.Eval.Fitness).ThenBy(e => e.BinY).ThenBy(e => e.BinX).ToList();
+
+        static WfrEval Audited(WfrEval fresh, WfrEval old) => fresh with
+        {
+            Audited = true,
+            SamplePixels = old.SamplePixels,
+            SampleWidth = old.SampleWidth,
+            SampleHeight = old.SampleHeight,
+            SampleLabels = old.SampleLabels,
+        };
+
+        long collapses = 0;
+        int chunk = Math.Max(1, Environment.ProcessorCount);
+        for (int start = 0; start < order.Count; start += chunk)
+        {
+            int n = Math.Min(chunk, order.Count - start);
+            var fresh = new WfrEval[n];
+            Parallel.For(0, n, k =>
+            {
+                var el = order[start + k];
+                fresh[k] = measure(el.Pixels, 0xA0D1_7000UL + (ulong)(el.BinX + el.BinY * binsX));
+            });
+            for (int k = 0; k < n; k++)
+            {
+                var el = order[start + k];
+                collapses += fresh[k].Rolls;
+                var updated = el with { Eval = Audited(fresh[k], el.Eval) };
+                archive[el.BinX, el.BinY] = updated;
+                onAudited?.Invoke(updated);
+            }
+        }
+
+        var origFresh = measure(res.Original.Pixels, 0xA0D1_6FFFUL);
+        collapses += origFresh.Rolls;
+        var origEval = Audited(origFresh, res.OriginalEval);
+        var result = res with { OriginalEval = origEval, Archive = archive };
+        result = result with { TotalCollapses = res.TotalCollapses + collapses };
+        onAudited?.Invoke(null);
+        return result;
+    }
+
+    /// <summary>
+    /// Measures <paramref name="pixels"/> exactly as the search does, on its own workspace and seed.
+    /// A size override applies to open profiles only (canyon profiles take their size from the masks).
+    /// </summary>
+    public static WfrEval Measure(EvalContext ctx, byte[] pixels, int rollouts, ulong seed, int? genW = null, int? genH = null)
+    {
+        var c = (genW is not null || genH is not null)
+            ? ctx with { Profile = ctx.Profile with { GenWidth = genW ?? ctx.Profile.GenWidth, GenHeight = genH ?? ctx.Profile.GenHeight } }
+            : ctx;
+        var ws = new OverlappingWorkspace();
+        var rng = new FastRng(seed);
+        return EvaluateCandidate(c, pixels, rollouts, ref rng, ws, captureMedianSample: false);
+    }
+
+    /// <summary>
+    /// Pass rate of <paramref name="pixels"/> at 1×, 2× and 4× the profile's output area (same aspect
+    /// ratio), each from <paramref name="rollouts"/> collapses. Counts passes only, no metrics.
+    /// Empty for canyon profiles (their size comes from the masks) and for samples with no model.
+    /// </summary>
+    public static SizePoint[] SizeCurve(byte[] pixels, int w, int h, int colors, byte bg, ProfileTargetConfig profile, int rollouts = 50)
+    {
+        if (profile.Mode == "canyon") return [];
+        var model = OverlappingModel3x3.Compile(pixels, w, h, colors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false);
+        if (model is null) return [];
+
+        // The solver's per-cell tables are single arrays of cells × patterns × 4 entries, so one
+        // .NET array length is the ceiling on grid size. Nothing else caps it.
+        long maxCells = Array.MaxLength / Math.Max(1L, model.PatternCount * 4L);
+
+        int[] scales = [1, 2, 4];
+        var points = new SizePoint[scales.Length];
+        for (int si = 0; si < scales.Length; si++)
+        {
+            int s = scales[si];
+            int gw = Math.Max(3, (int)Math.Round(profile.GenWidth * Math.Sqrt(s)));
+            int gh = Math.Max(3, (int)Math.Round(profile.GenHeight * Math.Sqrt(s)));
+            bool clamped = false;
+            if ((long)gw * gh > maxCells)
+            {
+                double shrink = Math.Sqrt((double)maxCells / ((long)gw * gh));
+                gw = Math.Max(3, (int)Math.Floor(gw * shrink));
+                gh = Math.Max(3, (int)Math.Floor(gh * shrink));
+                clamped = true;
+            }
+
+            ulong scaleSeed = 0x517E_0000UL + (ulong)s;
+            int passes = 0;
+            Parallel.For(
+                0,
+                rollouts,
+                () => (Ws: new OverlappingWorkspace(), Passes: 0),
+                (r, loop, st) =>
+                {
+                    // One stream per roll, derived from the scale's seed, so the answer does not
+                    // depend on how rolls are spread over threads.
+                    var rng = new FastRng(scaleSeed ^ ((ulong)(r + 1) * 0x9E3779B97F4A7C15UL));
+                    if (OverlappingWfcSolver.SolveOpen(model, gw, gh, ref rng, st.Ws, out byte[] _, periodic: profile.PeriodicOutput, copyOutput: false, groundColor: profile.GroundColor))
+                        st.Passes++;
+                    return st;
+                },
+                st => Interlocked.Add(ref passes, st.Passes)
+            );
+            points[si] = new SizePoint(gw, gh, PassStats.Wilson(passes, rollouts), clamped);
+        }
+        return points;
     }
 
     /// <summary>
@@ -448,23 +694,22 @@ public static class WfrCompiler
     }
 
     private static WfrEval EvaluateCandidate(
+        EvalContext ctx,
         byte[] bitmap,
-        byte[] original,
-        int origPatterns,
-        int bw,
-        int bh,
-        int colorCount,
-        byte bg,
-        Dictionary<int, double> targetMotifs,
-        double[] targetHist,
-        ProfileTargetConfig profile,
-        CanyonMask[]? canyons,
-        bool wallRimMode,
         int rollouts,
         ref FastRng rng,
         OverlappingWorkspace ws,
         bool captureMedianSample)
     {
+        byte[] original = ctx.Orig;
+        int origPatterns = ctx.OrigPatterns;
+        int bw = ctx.Bw, bh = ctx.Bh, colorCount = ctx.Colors;
+        byte bg = ctx.Bg;
+        var targetMotifs = ctx.TargetMotifs;
+        var targetHist = ctx.TargetHist;
+        var profile = ctx.Profile;
+        var canyons = ctx.Canyons;
+        bool wallRimMode = ctx.WallRim;
         bool isCanyon = profile.Mode == "canyon" && canyons is { Length: > 0 };
         var model = OverlappingModel3x3.Compile(bitmap, bw, bh, colorCount, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon);
         int maxAllowed = Math.Min(OverlappingModel3x3.MaxPatterns - 1, Math.Max(480, (int)(origPatterns * 1.45)));
@@ -531,7 +776,7 @@ public static class WfrCompiler
         for (int i = 0; i < bitmap.Length; i++) if (bitmap[i] != original[i]) diffs++;
 
         if (successes == 0 || breaches > 0)
-            return new WfrEval(false, -1, 0, 0, model.PatternCount, diffs, 0, new(), [], genW, genH, []);
+            return new WfrEval(false, -1, 0, 0, model.PatternCount, diffs, 0, new(), [], genW, genH, []) { Rolls = totalRuns, Passes = successes };
 
         double succRate = (double)successes / totalRuns;
         double avgFg = sumFg / successes;
@@ -596,7 +841,7 @@ public static class WfrCompiler
             sampleLbl = ["Original Median Rollout"];
         }
 
-        return new WfrEval(true, fitness, axisX, axisY, model.PatternCount, diffs, succRate, metrics, sampleArr, genW, genH, sampleLbl);
+        return new WfrEval(true, fitness, axisX, axisY, model.PatternCount, diffs, succRate, metrics, sampleArr, genW, genH, sampleLbl) { Rolls = totalRuns, Passes = successes };
     }
 
     private static byte[] MutateGeneral(

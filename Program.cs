@@ -30,8 +30,23 @@ if (mode is "help" or "--help" or "-h")
       --iters2 <N> --rollouts <K>     MAP-Elites iterations and rollouts per candidate
       --hostpool <dir> --canyons <N>  Caves of Qud hostpool JSON directory (warren profile)
       --no-crop                       Disable automatic border padding trim
+      --confirm <N>                   Fresh rolls a candidate must win again on before taking a grid slot (default 20, 0 = off)
+      --audit <N>                     Fresh rolls per elite after the search; pass rates print as a 95% range (default 100, 0 = skip)
+
+      wfr truthcheck --input <sample> [compile options] [--truth 500]
+          Run a compile, then re-measure every elite and the original with --truth fresh
+          collapses and print how far the reported pass rates sit from that truth.
+
+      wfr selftest [filter]
+          Run the built-in tests (optionally only those whose name contains filter).
     """);
     return;
+}
+
+if (mode == "selftest")
+{
+    int failedTests = SelfTest.Run(args.Length > 1 ? args[1] : null);
+    Environment.Exit(failedTests > 0 ? 1 : 0);
 }
 
 string? inputPath = GetArg(args, "--input");
@@ -53,6 +68,8 @@ bool? perInOverride = GetArg(args, "--periodic-input") is { } pi ? bool.Parse(pi
 bool? perOutOverride = GetArg(args, "--periodic-output") is { } po ? bool.Parse(po) : null;
 int? groundOverride = GetArg(args, "--ground") is { } gc ? int.Parse(gc) : null;
 int rollouts = int.Parse(GetArg(args, "--rollouts") ?? "10");
+int confirmRolls = int.Parse(GetArg(args, "--confirm") ?? "20");
+int auditRolls = int.Parse(GetArg(args, "--audit") ?? "100");
 
 string projectRoot = FindProjectRoot();
 string outDir = Path.Combine(projectRoot, "output");
@@ -377,17 +394,14 @@ if (mode == "recombine-canyon")
     Console.WriteLine($"  HTML archive viewer: {html3}\n");
 }
 
-if (mode == "compile")
+(ProfileTargetConfig Profile, IndexedBitmap Bmp, bool[]? LockMask, CanyonMask[]? Canyons) PrepareCompile(string what)
 {
     if (inputPath is null)
-        throw new ArgumentException("compile requires --input <sample.png|.txt|.rpm> [--profile repair|clusters|network|warren|custom.json]");
+        throw new ArgumentException($"{what} requires --input <sample.png|.txt|.rpm> [--profile repair|clusters|network|warren|custom.json]");
 
     bool noCrop = args.Any(a => a.Equals("--no-crop", StringComparison.OrdinalIgnoreCase));
     var profile = ProfileLibrary.Resolve(profileArg, minRoom, maxRoom, symOverride, genW, genH, perInOverride, perOutOverride, groundOverride);
     if (noCrop) profile = profile with { AutoCropBorder = false };
-
-    Console.WriteLine($"=== WFR GENERAL COMPILER | Profile: {profile.Name} ({profile.Mode}) ===");
-    Console.WriteLine($"  {profile.Description}");
 
     IndexedBitmap bmp = inputPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
         ? PngDecoder.LoadIndexedPng(inputPath, autoCropBorder: false)
@@ -404,9 +418,32 @@ if (mode == "compile")
             ? QudMapLoader.LoadQudHostPool(hostPoolDir, maxCount: canyonCount, minCarvable: 400)
             : QudMapLoader.GenerateQudCanyonSuite(count: 6, width: 80, height: 25);
     }
+    return (profile, bmp, lockMask, canyons);
+}
 
-    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask);
-    double totalCollapses = res.TotalEvaluated * (canyons is { Length: > 0 } ? Math.Max(canyons.Length, rollouts) : rollouts);
+if (mode == "truthcheck")
+{
+    var (profile, bmp, lockMask, canyons) = PrepareCompile("truthcheck");
+    int truthRolls = int.Parse(GetArg(args, "--truth") ?? "500");
+    Console.WriteLine($"=== WFR TRUTH CHECK | Profile: {profile.Name} ({profile.Mode}) | truth rolls: {truthRolls} ===");
+    var totalSw = System.Diagnostics.Stopwatch.StartNew();
+    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true, confirmRollouts: confirmRolls, auditRollouts: auditRolls);
+    double runSec = totalSw.Elapsed.TotalSeconds;
+    Console.WriteLine($"  search {res.Elapsed.TotalSeconds:F1}s | whole run {runSec:F1}s | {res.TotalEvaluated} candidates | {res.TotalCollapses:N0} collapses | {res.FilledCells} elites");
+    var t = TruthCheck.Run(res, truthRolls);
+    TruthCheck.Print(t);
+    return;
+}
+
+if (mode == "compile")
+{
+    var (profile, bmp, lockMask, canyons) = PrepareCompile("compile");
+
+    Console.WriteLine($"=== WFR GENERAL COMPILER | Profile: {profile.Name} ({profile.Mode}) ===");
+    Console.WriteLine($"  {profile.Description}");
+
+    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, confirmRollouts: confirmRolls, auditRollouts: auditRolls);
+    double totalCollapses = res.TotalCollapses;
     double cps = totalCollapses / Math.Max(0.001, res.Elapsed.TotalSeconds);
 
     Console.WriteLine($"  Finished {res.TotalEvaluated} bitmaps ({totalCollapses:N0} AC-4 collapses in {res.Elapsed.TotalSeconds:F2}s => {cps:N0} collapses/s)");
@@ -422,9 +459,13 @@ if (mode == "compile")
     Directory.CreateDirectory(bmpOutDir);
     PngDecoder.SaveIndexedPng(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, Path.Combine(bmpOutDir, "original.png"));
 
+    if (best is null) Console.WriteLine("  No elite: no candidate ever passed.");
     if (best is not null)
     {
-        Console.WriteLine($"  Best elite: fitness={best.Eval.Fitness:F2} | pass={best.Eval.SuccessRate * 100:F1}% | {profile.AxisXKey}={best.Eval.AxisX:F2} | {profile.AxisYKey}={best.Eval.AxisY:F2} | patterns={best.Eval.PatternCount} | diffs={best.Eval.PixelDiffs}px");
+        Console.WriteLine($"  Best elite: fitness={best.Eval.Fitness:F2} | pass={PassText(best.Eval)} | {profile.AxisXKey}={best.Eval.AxisX:F2} | {profile.AxisYKey}={best.Eval.AxisY:F2} | patterns={best.Eval.PatternCount} | diffs={best.Eval.PixelDiffs}px");
+        var curve = WfrCompiler.SizeCurve(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex, profile);
+        if (curve.Length > 0)
+            Console.WriteLine("  Size curve: " + string.Join(" | ", curve.Select(p => $"{p.Width}x{p.Height} {PassStats.Format(p.Pass)}{(p.Clamped ? " (clamped)" : "")}")));
         string solvedPng = Path.Combine(bmpOutDir, "solved_best.png");
         PngDecoder.SaveIndexedPng(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, solvedPng);
         Console.WriteLine($"  Saved exact-palette PNG: {solvedPng}");
@@ -476,9 +517,18 @@ if (mode == "compile")
         }
     }
 
+    Console.WriteLine($"  Original: pass={PassText(res.OriginalEval)}");
+
     string htmlPath = Path.Combine(outDir, $"report_wfr_{res.Original.Name}_{profile.Name}.html");
     WfrHtmlViewer.WriteReport(htmlPath, res);
     Console.WriteLine($"  Interactive HTML archive (with Download 1:1 PNG): {htmlPath}\n");
+}
+
+// "98% (93–99%, n=100)", with "provisional" when the numbers are still the search-time ones.
+static string PassText(WfrEval ev)
+{
+    string txt = PassStats.Format(PassStats.Wilson(ev.Passes, ev.Rolls));
+    return ev.Audited ? txt : txt + " provisional";
 }
 
 static PngRenderer.PixelCanvas RenderIndexedCanvas(byte[] pixels, int w, int h, PngRenderer.Rgba[] palette, int scale, byte[]? diffAgainst, bool[]? highlightMask, bool[]? lockMask)
