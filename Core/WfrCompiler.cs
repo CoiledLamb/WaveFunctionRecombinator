@@ -114,8 +114,13 @@ public static class WfrCompiler
         bool quiet = false,
         Action<WfrProgressSnapshot>? onProgress = null,
         int confirmRollouts = 20,
-        int auditRollouts = 100)
+        int auditRollouts = 100,
+        CancellationToken cancellationToken = default)
     {
+        // Cancellation is checked between batches and by every parallel loop, so a stopped run
+        // frees the cores within one batch instead of finishing the whole search.
+        var po = new ParallelOptions { CancellationToken = cancellationToken };
+        cancellationToken.ThrowIfCancellationRequested();
         // Only auto-crop if no explicit lock mask was provided (so mask coordinates stay 1:1 aligned!)
         var subject = (profile.AutoCropBorder && lockMask is null)
             ? PngDecoder.AutoCropBorder(inputBitmap, margin: 1)
@@ -251,6 +256,7 @@ public static class WfrCompiler
         int streamBatch = Environment.ProcessorCount >= 16 ? 96 : 48;
         while (remaining > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int targetBatch = onProgress is not null ? streamBatch : (batchIdx == 0 ? 192 : 128);
             int count = Math.Min(remaining, targetBatch);
             var candidates = new byte[count][];
@@ -277,6 +283,7 @@ public static class WfrCompiler
             Parallel.For(
                 0,
                 count,
+                po,
                 () => new OverlappingWorkspace(),
                 (i, _, ws) =>
                 {
@@ -335,6 +342,7 @@ public static class WfrCompiler
                 Parallel.For(
                     0,
                     toConfirm.Count,
+                    po,
                     () => new OverlappingWorkspace(),
                     (k, _, ws) =>
                     {
@@ -386,6 +394,7 @@ public static class WfrCompiler
         Parallel.For(
             0,
             filled.Count,
+            po,
             () => new OverlappingWorkspace(),
             (idx, _, ws) =>
             {
@@ -466,7 +475,7 @@ public static class WfrCompiler
         if (auditRollouts > 0)
         {
             EmitProgress("auditing");
-            result = Audit(result, auditRollouts);
+            result = Audit(result, auditRollouts, cancellationToken: cancellationToken);
         }
         return result;
     }
@@ -482,8 +491,10 @@ public static class WfrCompiler
         WfrCompileResult res,
         int rollouts,
         Action<WfrElite?>? onAudited = null,
-        Func<byte[], ulong, WfrEval>? measure = null)
+        Func<byte[], ulong, WfrEval>? measure = null,
+        CancellationToken cancellationToken = default)
     {
+        var po = new ParallelOptions { CancellationToken = cancellationToken };
         measure ??= (pixels, seed) => Measure(res.Context, pixels, rollouts, seed);
         int binsX = res.Profile.BinsX, binsY = res.Profile.BinsY;
         var archive = (WfrElite?[,])res.Archive.Clone();
@@ -509,7 +520,7 @@ public static class WfrCompiler
         {
             int n = Math.Min(chunk, order.Count - start);
             var fresh = new WfrEval[n];
-            Parallel.For(0, n, k =>
+            Parallel.For(0, n, po, k =>
             {
                 var el = order[start + k];
                 fresh[k] = measure(el.Pixels, 0xA0D1_7000UL + (ulong)(el.BinX + el.BinY * binsX));
@@ -524,6 +535,7 @@ public static class WfrCompiler
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var origFresh = measure(res.Original.Pixels, 0xA0D1_6FFFUL);
         collapses += origFresh.Rolls;
         var origEval = Audited(origFresh, res.OriginalEval);
@@ -552,8 +564,9 @@ public static class WfrCompiler
     /// ratio), each from <paramref name="rollouts"/> collapses. Counts passes only, no metrics.
     /// Empty for canyon profiles (their size comes from the masks) and for samples with no model.
     /// </summary>
-    public static SizePoint[] SizeCurve(byte[] pixels, int w, int h, int colors, byte bg, ProfileTargetConfig profile, int rollouts = 50)
+    public static SizePoint[] SizeCurve(byte[] pixels, int w, int h, int colors, byte bg, ProfileTargetConfig profile, int rollouts = 50, CancellationToken cancellationToken = default)
     {
+        var po = new ParallelOptions { CancellationToken = cancellationToken };
         if (profile.Mode == "canyon") return [];
         var model = OverlappingModel3x3.Compile(pixels, w, h, colors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false);
         if (model is null) return [];
@@ -583,6 +596,7 @@ public static class WfrCompiler
             Parallel.For(
                 0,
                 rollouts,
+                po,
                 () => (Ws: new OverlappingWorkspace(), Passes: 0),
                 (r, loop, st) =>
                 {
