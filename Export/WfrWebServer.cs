@@ -126,6 +126,8 @@ public static class WfrWebServer
         public int GenW { get; set; } = 44;
         public int GenH { get; set; } = 30;
         public string? HostpoolDir { get; set; }
+        /// <summary>Carve into canyon masks instead of an open rectangle (wall-rim profiles only).</summary>
+        public bool Canyon { get; set; } = false;
         /// <summary>Fresh rolls a candidate must win again on before it takes a grid slot (0 = off).</summary>
         public int Confirm { get; set; } = 20;
         /// <summary>Fresh rolls per elite in the post-search audit (0 = skip).</summary>
@@ -151,6 +153,7 @@ public static class WfrWebServer
         public int GenH { get; set; } = 30;
         public int Count { get; set; } = 4;
         public string? HostpoolDir { get; set; }
+        public bool Canyon { get; set; } = false;
     }
 
     public sealed class TraceRequestDto
@@ -451,8 +454,8 @@ public static class WfrWebServer
                 var sw = Stopwatch.StartNew();
                 var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, req.ColorCount, req.BgColor, "pixels");
                 int count = Math.Clamp(req.Count, 1, 8);
-                bool isCanyon = req.Profile.Equals("warren", StringComparison.OrdinalIgnoreCase);
-                var roles = ColorRoles.Resolve(req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
+                bool isCanyon = req.Canyon;
+                var roles = ColorRoles.Resolve(isCanyon || req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
                     pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor);
 
                 var model = OverlappingModel3x3.Compile(
@@ -581,7 +584,7 @@ public static class WfrWebServer
 
                     try
                     {
-                        bool isCanyonReq = req.Profile.Equals("warren", StringComparison.OrdinalIgnoreCase);
+                        bool isCanyonReq = req.Canyon;
                         HashSet<ulong>? origCodesCache = null;
                         ColorRoles? liveRoles = null;
                         CanyonMask? previewMask = null;
@@ -597,7 +600,7 @@ public static class WfrWebServer
                         var res = RunCompile(req, defaultHostpool, auditRollouts: 0, job.Token, onProgress: snap =>
                         {
                             origCodesCache ??= WfrCompiler.Collect3x3Codes(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Symmetry, req.PeriodicInput);
-                            liveRoles ??= ColorRoles.Resolve(req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
+                            liveRoles ??= ColorRoles.Resolve(isCanyonReq || req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
                                 snap.OriginalBitmap, snap.Bw, snap.Bh, req.Palette.Length, (byte)req.BgColor);
 
                             object? MakeLiveSample(byte[]? px, bool withNovel)
@@ -792,7 +795,8 @@ public static class WfrWebServer
             periodicOutput: req.PeriodicOutput,
             groundColor: req.GroundColor,
             floorColor: req.FloorColor >= 0 ? req.FloorColor : null,
-            wallColor: req.WallColor >= 0 ? req.WallColor : null);
+            wallColor: req.WallColor >= 0 ? req.WallColor : null,
+            canyon: req.Canyon);
         return profile with { AutoCropBorder = req.AutoCrop && (req.LockMask is null || !req.LockMask.Any(x => x)) };
     }
 
@@ -987,7 +991,7 @@ public static class WfrWebServer
             bgColor = 0
         });
 
-        // Load clean showcase sample PNGs present in inputs/ (skip lock masks, duplicates, and legacy warren drafts now in Warren Snippets)
+        // Load clean showcase sample PNGs present in inputs/ (skip lock masks and duplicates)
         if (inputsDir is not null && Directory.Exists(inputsDir))
         {
             foreach (var file in Directory.GetFiles(inputsDir, "*.png").OrderBy(f => f))
@@ -995,14 +999,13 @@ public static class WfrWebServer
                 try
                 {
                     string stem = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
-                    if (stem.EndsWith("_lock") || stem is "sideview_platformer" or "mouse_24x24" or "warren_v3_raw")
+                    if (stem.EndsWith("_lock") || stem is "sideview_platformer" or "mouse_24x24")
                         continue;
 
                     var bmp = PngDecoder.LoadIndexedPng(file, autoCropBorder: false, maxColors: 16);
                     string n = bmp.Name.ToLowerInvariant();
                     string prof = n.Contains("road") ? "network"
                                 : n.Contains("archipelago") || n.Contains("island") ? "clusters"
-                                : n.Contains("warren") || n.Contains("mouse") ? "warren"
                                 : "repair";
                     list.Add(new
                     {
@@ -1604,7 +1607,6 @@ public static class WfrWebServer
             <option value="clusters">clusters: islands, ruins</option>
             <option value="network">network: roads, webs</option>
             <option value="dungeon">dungeon: rooms, corridors</option>
-            <option value="warren">warren: qud canyons</option>
           </select>
         </div>
         <div class="field wide">
@@ -1673,6 +1675,9 @@ public static class WfrWebServer
         </div>
       </details>
 
+      <div class="checks" id="canyonRow" style="display:none;margin-bottom:10px">
+        <label><input type="checkbox" id="chkCanyon"> carve into qud canyons</label>
+      </div>
       <div class="field" id="hostpoolRow" style="display:none;margin-bottom:10px">
         <label for="inHostpool">qud hostpool folder (optional)</label>
         <input type="text" id="inHostpool">
@@ -1907,11 +1912,16 @@ lockCanvas.onmousemove = e => {
 window.onmouseup = () => { painting = false; };
 document.getElementById('btnClearLock').onclick = () => { lockMask.fill(false); drawLockEditor(); };
 
+function canyonOn() {
+  return document.getElementById('selProfile').value === 'dungeon' && document.getElementById('chkCanyon').checked;
+}
 function toggleHostpool() {
-  document.getElementById('hostpoolRow').style.display =
-    document.getElementById('selProfile').value === 'warren' ? 'block' : 'none';
+  document.getElementById('canyonRow').style.display =
+    document.getElementById('selProfile').value === 'dungeon' ? 'block' : 'none';
+  document.getElementById('hostpoolRow').style.display = canyonOn() ? 'block' : 'none';
 }
 document.getElementById('selProfile').onchange = toggleHostpool;
+document.getElementById('chkCanyon').onchange = toggleHostpool;
 
 // Drag-and-drop PNG upload
 const dz = document.getElementById('dropzone');
@@ -2224,6 +2234,7 @@ document.getElementById('btnRun').onclick = async () => {
       bgColor: currentBmp.bgColor,
       lockMask: lockMask,
       profile: document.getElementById('selProfile').value,
+      canyon: canyonOn(),
       symmetry: Number(document.getElementById('selSym').value),
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
@@ -2348,6 +2359,7 @@ async function runSizeCheck() {
     const payload = {
       width: D.bw, height: D.bh, pixels: c.bitmap, palette: D.palette, bgColor: D.bgColor,
       profile: document.getElementById('selProfile').value,
+      canyon: canyonOn(),
       symmetry: Number(document.getElementById('selSym').value),
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
@@ -2719,6 +2731,7 @@ async function runReroll(useSolved) {
       colorCount: lastResult.palette.length,
       bgColor: lastResult.bgColor ?? 0,
       profile: document.getElementById('selProfile').value,
+      canyon: canyonOn(),
       symmetry: Number(document.getElementById('selSym').value),
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,

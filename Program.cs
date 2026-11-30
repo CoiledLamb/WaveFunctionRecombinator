@@ -18,7 +18,7 @@ if (mode is "help" or "--help" or "-h")
           Evolve a contradiction-free, dial-calibrated WFC sample PNG across all CPU threads.
 
     Options:
-      --profile <repair|clusters|network|dungeon|warren|custom.json>   Scoring profile (default: repair)
+      --profile <repair|clusters|network|dungeon|custom.json>   Scoring profile (default: repair)
       --sym <1|2|4|8>                 Pattern symmetry (1=none, 2=flipX, 4=rotations, 8=D4)
       --periodic-input <true|false>   Wrap sample PNG edges when extracting 3x3 patches
       --periodic-output <true|false>  Wrap generated map edges (for seamless tileable outputs)
@@ -31,7 +31,8 @@ if (mode is "help" or "--help" or "-h")
       --min-size <N> --max-size <N>   Target cluster / room tile area range
       --gen-w <W> --gen-h <H>         Generated map dimensions for open profiles
       --iters2 <N> --rollouts <K>     MAP-Elites iterations and rollouts per candidate
-      --hostpool <dir> --canyons <N>  Caves of Qud hostpool JSON directory (warren profile)
+      --canyon                        Carve into canyon masks instead of an open rectangle (dungeon / wall-rim profiles)
+      --hostpool <dir> --canyons <N>  Caves of Qud hostpool JSON directory for --canyon (default: 6 synthetic 80x25 canyons)
       --no-crop                       Disable automatic border padding trim
       --confirm <N>                   Fresh rolls a candidate must win again on before taking a grid slot (default 20, 0 = off)
       --audit <N>                     Fresh rolls per elite after the search; pass rates print as a 95% range (default 100, 0 = skip)
@@ -403,11 +404,12 @@ if (mode == "recombine-canyon")
 (ProfileTargetConfig Profile, IndexedBitmap Bmp, bool[]? LockMask, CanyonMask[]? Canyons) PrepareCompile(string what)
 {
     if (inputPath is null)
-        throw new ArgumentException($"{what} requires --input <sample.png|.txt|.rpm> [--profile repair|clusters|network|dungeon|warren|custom.json]");
+        throw new ArgumentException($"{what} requires --input <sample.png|.txt|.rpm> [--profile repair|clusters|network|dungeon|custom.json] [--canyon]");
 
     bool noCrop = args.Any(a => a.Equals("--no-crop", StringComparison.OrdinalIgnoreCase));
     var profile = ProfileLibrary.Resolve(profileArg, minRoom, maxRoom, symOverride, genW, genH, perInOverride, perOutOverride, groundOverride,
-        bgColor: bgColorOverride, floorColor: floorColorOverride, wallColor: wallColorOverride);
+        bgColor: bgColorOverride, floorColor: floorColorOverride, wallColor: wallColorOverride,
+        canyon: args.Any(a => a.Equals("--canyon", StringComparison.OrdinalIgnoreCase)));
     if (noCrop) profile = profile with { AutoCropBorder = false };
 
     IndexedBitmap bmp = inputPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
