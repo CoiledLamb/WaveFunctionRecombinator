@@ -16,8 +16,9 @@ public static class WfrHtmlViewer
     {
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
 
-        var paletteRgb = res.Original.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray();
+        var paletteRgb = PngRenderer.PaletteToJson(res.Original.Palette);
         bool isCanyon = res.Profile.Mode == "canyon" && res.Canyons is { Length: > 0 };
+        var roles = res.Context?.Roles ?? ColorRoles.Resolve(res.Profile, res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex);
 
         var cells = new List<object>();
         for (int by = 0; by < res.Profile.BinsY; by++)
@@ -40,7 +41,7 @@ public static class WfrHtmlViewer
                             label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : mask.Name,
                             w = mask.Width,
                             h = mask.Height,
-                            rows = BuildCanyonDisplayRows(ev.SamplePixels[s], mask)
+                            rows = CanyonRows.Build(ev.SamplePixels[s], mask, roles)
                         });
                     }
                     else
@@ -99,24 +100,6 @@ public static class WfrHtmlViewer
 
         string html = HtmlTemplate.Replace("__DATA_JSON__", JsonSerializer.Serialize(payload));
         File.WriteAllText(outputPath, html, Encoding.UTF8);
-    }
-
-    private static string[] BuildCanyonDisplayRows(byte[] sym, CanyonMask mask)
-    {
-        var rows = new string[mask.Height];
-        for (int y = 0; y < mask.Height; y++)
-        {
-            var buf = new char[mask.Width];
-            for (int x = 0; x < mask.Width; x++)
-            {
-                int i = y * mask.Width + x;
-                if (mask.Cells[i] == MaskCell.Air) buf[x] = mask.OriginalChars[i];
-                else if (mask.Cells[i] == MaskCell.Shell) buf[x] = mask.OriginalChars[i] == 'X' ? 'X' : '#';
-                else buf[x] = sym[i] == 0 ? '#' : '.';
-            }
-            rows[y] = new string(buf);
-        }
-        return rows;
     }
 
     private const string HtmlTemplate = """
@@ -236,8 +219,25 @@ function fitColor(f) {
   return `rgb(${r},${g},${b})`;
 }
 
+// Transparent entries draw as a checkerboard in the page's own colors instead of black.
+let checkerFill = null;
+function checker() {
+  if (!checkerFill) {
+    const css = getComputedStyle(document.documentElement);
+    const c = document.createElement('canvas');
+    c.width = c.height = 8;
+    const x = c.getContext('2d');
+    x.fillStyle = css.getPropertyValue('--bg').trim() || '#0e171b';
+    x.fillRect(0, 0, 8, 8);
+    x.fillStyle = css.getPropertyValue('--border').trim() || '#273e47';
+    x.fillRect(0, 0, 4, 4); x.fillRect(4, 4, 4, 4);
+    checkerFill = x.createPattern(c, 'repeat');
+  }
+  return checkerFill;
+}
 function rgbStr(idx) {
   const c = D.palette[idx] || [255, 0, 255];
+  if (c.length > 3 && c[3] < 128) return checker();
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
@@ -357,7 +357,7 @@ document.getElementById('btnDownload').onclick = () => {
   const img = ctx.createImageData(D.bw, D.bh);
   for (let i = 0; i < sel.bitmap.length; i++) {
     const rgb = D.palette[sel.bitmap[i]] || [0, 0, 0];
-    img.data[i * 4] = rgb[0]; img.data[i * 4 + 1] = rgb[1]; img.data[i * 4 + 2] = rgb[2]; img.data[i * 4 + 3] = 255;
+    img.data[i * 4] = rgb[0]; img.data[i * 4 + 1] = rgb[1]; img.data[i * 4 + 2] = rgb[2]; img.data[i * 4 + 3] = rgb.length > 3 ? rgb[3] : 255;
   }
   ctx.putImageData(img, 0, 0);
   const a = document.createElement('a');

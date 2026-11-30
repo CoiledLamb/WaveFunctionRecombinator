@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a newer push to the same branch/pr cancels the older run
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Build (Release)
+        run: dotnet build WfrQud.csproj -c Release
+
+      # built-in tests (Tests/SelfTest.cs); exits 1 if any fail
+      - name: Selftest
+        run: dotnet run --project WfrQud.csproj -c Release --no-build -- selftest
+
+      # small, fast compile end to end: search + preview + html report get written
+      - name: Compile smoke check
+        run: >
+          dotnet run --project WfrQud.csproj -c Release --no-build --
+          compile --input inputs/road_web_2color.png --profile network
+          --iters2 64 --rollouts 4 --confirm 0 --audit 0

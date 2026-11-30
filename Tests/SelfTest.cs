@@ -1,4 +1,6 @@
 using WfrQud.Core;
+using WfrQud.Export;
+using WfrQud.Profiles;
 
 namespace WfrQud.Tests;
 
@@ -50,7 +52,9 @@ public static class SelfTest
 
     // Captured from the untouched code at 3cd1caa (Task 2, step 1). Any change to these means
     // the search itself changed. Measured with the .NET 10 runtime on Linux x64.
-    private const double GoldenFitness = 97.7315;
+    // Re-captured for #15: motif fidelity now compares 2x2 motifs under the profile's symmetry
+    // (was 97.7315 before; the same run with symmetry-blind motifs still gives that).
+    private const double GoldenFitness = 97.6415;
     private const int GoldenFilled = 24;
 
     private static List<WfrElite> Elites(WfrCompileResult r)
@@ -89,6 +93,12 @@ public static class SelfTest
         return true;
     }
 
+    private static bool Throws<T>(Action body) where T : Exception
+    {
+        try { body(); return false; }
+        catch (T) { return true; }
+    }
+
     private static WfrEval ZeroPassEval(int rolls)
         => new WfrEval(false, -1, 0, 0, 0, 0, 0, new(), [], 0, 0, []) { Rolls = rolls, Passes = 0 };
 
@@ -97,6 +107,82 @@ public static class SelfTest
 
     private static double BestFitness(WfrCompileResult r)
         => Elites(r).Select(e => e.Eval.Fitness).DefaultIfEmpty(0).Max();
+
+    // ---- palette, roles and motif fixtures (#12-#15) ------------------------------------
+
+    private static readonly PngRenderer.Rgba Rock = new(20, 20, 24);
+    private static readonly PngRenderer.Rgba DarkWall = new(90, 60, 40);
+    private static readonly PngRenderer.Rgba Sandstone = new(230, 200, 150);
+
+    /// <summary>
+    /// Two walled rooms joined by a walled corridor on a rock background, drawn from chars:
+    /// '#' rock, 'W' wall, '.' floor. Returned as an RGBA PNG on disk so it goes through the real decoder.
+    /// </summary>
+    private static readonly string[] DungeonArt =
+    [
+        "##################",
+        "#WWWWWW####WWWWWW#",
+        "#W....W####W....W#",
+        "#W....WWWWWW....W#",
+        "#W..............W#",
+        "#W....WWWWWW....W#",
+        "#W....W####W....W#",
+        "#WWWWWW####WWWWWW#",
+        "##################",
+    ];
+
+    private static string WritePng(string[] art, Func<char, PngRenderer.Rgba> color)
+    {
+        int w = art[0].Length, h = art.Length;
+        var canvas = new PngRenderer.PixelCanvas(w, h, color(art[0][0]));
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                canvas.SetPixel(x, y, color(art[y][x]));
+        string path = Path.Combine(Path.GetTempPath(), $"wfr-selftest-{Guid.NewGuid():N}.png");
+        canvas.SavePng(path);
+        return path;
+    }
+
+    private static IndexedBitmap LoadArt(string[] art, Func<char, PngRenderer.Rgba> color)
+    {
+        string path = WritePng(art, color);
+        try { return PngDecoder.LoadIndexedPng(path, autoCropBorder: false); }
+        finally { File.Delete(path); }
+    }
+
+    private static int IndexOf(IndexedBitmap b, PngRenderer.Rgba c) => Array.IndexOf(b.Palette, c);
+
+    /// <summary>The wall-rim check as it was before #14: bg must be 0 and floor must be 1.</summary>
+    private static bool LegacyWallRim(byte[] px, int w, int h, int k, byte bg)
+    {
+        if (k < 3 || bg != 0) return false;
+        int floor = 0, touch = 0;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * w + x;
+                if (px[i] != 1) continue;
+                floor++;
+                if ((x > 0 && px[i - 1] == 0) || (x + 1 < w && px[i + 1] == 0) || (y > 0 && px[i - w] == 0) || (y + 1 < h && px[i + w] == 0)) touch++;
+            }
+        return floor >= 8 && (double)touch / floor < 0.08;
+    }
+
+    private static CanyonMask AllCarvable(int w, int h)
+        => new("t", w, h, new MaskCell[w * h], Enumerable.Repeat('.', w * h).ToArray(), new int[w * h], 0, w * h);
+
+    private static IEnumerable<IndexedBitmap> BundledInputs()
+    {
+        var files = Directory.GetFiles(Path.Combine(Root(), "inputs"))
+            .Concat(Directory.Exists(Path.Combine(Root(), "presets")) ? Directory.GetFiles(Path.Combine(Root(), "presets"), "*.png", SearchOption.AllDirectories) : []);
+        foreach (var f in files.OrderBy(f => f))
+        {
+            if (f.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                yield return PngDecoder.LoadIndexedPng(f, autoCropBorder: false);
+            else if (f.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+                yield return PngDecoder.LoadIndexedFromSymbolGrid(QudMapLoader.LoadSymbolGrid(f));
+        }
+    }
 
     private static IEnumerable<(string Name, Action Body)> All() =>
     [
@@ -213,6 +299,241 @@ public static class SelfTest
         {
             var r = RunNetwork192();
             Check(WfrCompiler.SizeCurve(r.Original.Pixels, r.Original.Width, r.Original.Height, r.Original.Palette.Length, r.Original.BackgroundColorIndex, r.Profile with { Mode = "canyon" }).Length == 0, "no curve for mask profiles");
+        }),
+        ("cancel_before_start", () =>
+        {
+            var bmp = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "inputs", "road_web_2color.png"), autoCropBorder: false);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null);
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            Check(Throws<OperationCanceledException>(() => WfrCompiler.Run(bmp, profile, iterations: 192, rolloutsPerCandidate: 10, quiet: true, confirmRollouts: 0, auditRollouts: 0, cancellationToken: cts.Token)),
+                "a cancelled token stops the run before it starts");
+        }),
+        ("cancel_mid_search", () =>
+        {
+            var bmp = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "inputs", "road_web_2color.png"), autoCropBorder: false);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null);
+            using var cts = new CancellationTokenSource();
+            int lastEvaluated = -1;
+            bool threw = Throws<OperationCanceledException>(() => WfrCompiler.Run(bmp, profile, iterations: 5000, rolloutsPerCandidate: 10, quiet: true, confirmRollouts: 0, auditRollouts: 0,
+                onProgress: snap => { lastEvaluated = snap.Evaluated; if (snap.Phase == "evolving") cts.Cancel(); },
+                cancellationToken: cts.Token));
+            Check(threw, "cancelling from a progress callback stops the run");
+            Check(lastEvaluated > 0 && lastEvaluated < 5000, $"stopped after the first batch, not at the end ({lastEvaluated} of 5000)");
+        }),
+        ("cancel_audit", () =>
+        {
+            var before = RunNetwork192(confirm: 20, audit: 0);
+            using var cts = new CancellationTokenSource();
+            int seen = 0;
+            Check(Throws<OperationCanceledException>(() => WfrCompiler.Audit(before, 20, _ => { if (++seen == 1) cts.Cancel(); }, cancellationToken: cts.Token)),
+                "audit stops when cancelled");
+            Check(seen < before.FilledCells + 1, $"audit stopped early ({seen} of {before.FilledCells + 1})");
+        }),
+        ("cancel_size_curve", () =>
+        {
+            var r = RunNetwork192();
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            Check(Throws<OperationCanceledException>(() => WfrCompiler.SizeCurve(r.Original.Pixels, r.Original.Width, r.Original.Height, r.Original.Palette.Length, r.Original.BackgroundColorIndex, r.Profile, cancellationToken: cts.Token)),
+                "size check stops when cancelled");
+        }),
+        ("job_slot_single_flight", () =>
+        {
+            var slot = new WfrQud.Export.WfrWebServer.JobSlot();
+            var first = slot.Begin();
+            var second = Task.Run(() => slot.Begin());
+            Check(SpinWait.SpinUntil(() => first.Token.IsCancellationRequested, 2000), "a new job cancels the running one");
+            Check(!second.Wait(100), "the new job waits for the old one to let go");
+            first.Dispose();
+            Check(second.Wait(2000), "then it takes the slot");
+            using var lease = second.Result;
+            Check(!lease.Token.IsCancellationRequested, "the new job is not cancelled");
+            Check(slot.Stop() && lease.Token.IsCancellationRequested, "stop cancels the running job");
+        }),
+        ("job_slot_waiter_superseded", () =>
+        {
+            var slot = new WfrQud.Export.WfrWebServer.JobSlot();
+            var first = slot.Begin();
+            var second = Task.Run(() => slot.Begin());
+            Check(SpinWait.SpinUntil(() => first.Token.IsCancellationRequested, 2000), "first cancelled");
+            var third = Task.Run(() => slot.Begin());
+            Check(Throws<OperationCanceledException>(() => { try { second.Wait(2000); } catch (AggregateException ae) { throw ae.InnerException!; } }), "a job still waiting is dropped by a newer one");
+            first.Dispose();
+            Check(third.Wait(2000), "the newest job runs");
+            third.Result.Dispose();
+            Check(!slot.Stop(), "nothing left to stop");
+        }),
+        ("host_check", () =>
+        {
+            foreach (var ok in new[] { "localhost:5050", "127.0.0.1:5050", "[::1]:5050", "LOCALHOST:5050" })
+                Check(WfrQud.Export.WfrWebServer.IsLocalHost(ok, 5050), "should allow " + ok);
+            foreach (var bad in new[] { null, "", "evil.example:5050", "localhost.evil.example:5050", "localhost:5051", "localhost", "127.0.0.2:5050", "user@localhost:5050", "localhost:5050/x", "0.0.0.0:5050" })
+                Check(!WfrQud.Export.WfrWebServer.IsLocalHost(bad, 5050), "should block " + (bad ?? "null"));
+        }),
+        ("token_check", () =>
+        {
+            Check(WfrQud.Export.WfrWebServer.IsSessionToken("abc123", "abc123"), "match");
+            Check(!WfrQud.Export.WfrWebServer.IsSessionToken(null, "abc123"), "missing");
+            Check(!WfrQud.Export.WfrWebServer.IsSessionToken("", "abc123"), "empty");
+            Check(!WfrQud.Export.WfrWebServer.IsSessionToken("abc124", "abc123"), "wrong");
+            Check(!WfrQud.Export.WfrWebServer.IsSessionToken("abc1234", "abc123"), "longer");
+        }),
+
+        // ---- #13 alpha -------------------------------------------------------------------
+        ("alpha_kept_apart_from_black", () =>
+        {
+            // transparent background, black outline, white fill
+            var b = LoadArt(["......", ".####.", ".#oo#.", ".####.", "......"],
+                c => c == '.' ? PngDecoder.Transparent : c == '#' ? new PngRenderer.Rgba(0, 0, 0) : new PngRenderer.Rgba(255, 255, 255));
+            Check(b.Palette.Length == 3, $"3 colors, got {b.Palette.Length}");
+            int clear = IndexOf(b, PngDecoder.Transparent), black = IndexOf(b, new PngRenderer.Rgba(0, 0, 0));
+            Check(clear >= 0 && black >= 0 && clear != black, "transparent and black are separate entries");
+            Check(b.BackgroundColorIndex == clear, $"background is the transparent entry ({clear}), got {b.BackgroundColorIndex}");
+            Check(b.Pixels[0] == clear && b.Pixels[1 * 6 + 1] == black, "pixels map to their own entries");
+        }),
+        ("alpha_survives_export", () =>
+        {
+            var pal = new[] { PngDecoder.Transparent, new PngRenderer.Rgba(0, 0, 0), new PngRenderer.Rgba(255, 255, 255) };
+            byte[] px = [0, 1, 2, 0];
+            string path = Path.Combine(Path.GetTempPath(), $"wfr-selftest-{Guid.NewGuid():N}.png");
+            try
+            {
+                PngDecoder.SaveIndexedPng(px, 2, 2, pal, path, bgColor: 0);
+                var (_, _, rgba) = PngDecoder.LoadPng(path);
+                Check(rgba[3] == 0 && rgba[7] == 255 && rgba[11] == 255 && rgba[15] == 0, "alpha 0 where transparent, 255 elsewhere");
+                var back = PngDecoder.LoadIndexedPng(path, autoCropBorder: false);
+                Check(back.Palette.Contains(PngDecoder.Transparent) && back.Palette.Contains(new PngRenderer.Rgba(0, 0, 0)), "round trip keeps both");
+            }
+            finally { File.Delete(path); }
+            var json = PngRenderer.PaletteToJson(pal);
+            Check(json[0].Length == 4 && json[0][3] == 0 && json[1][3] == 255, "pages get the alpha too");
+        }),
+
+        // ---- #14 roles -------------------------------------------------------------------
+        ("roles_light_floor_dark_wall", () =>
+        {
+            // Light floor, darker wall: luminance order puts the wall at 1 and the floor at 2.
+            var b = LoadArt(DungeonArt, c => c == '#' ? Rock : c == 'W' ? DarkWall : Sandstone);
+            int floor = IndexOf(b, Sandstone), wall = IndexOf(b, DarkWall);
+            Check(wall == 1 && floor == 2, $"fixture is luminance-swapped (wall {wall}, floor {floor})");
+            var r = ColorRoles.Infer(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex);
+            Check(r.Floor == floor && r.Wall == wall, $"floor {floor} wall {wall}, got floor {r.Floor} wall {r.Wall}");
+            Check(UniversalMetrics.IsWallRimEncoding(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex), "reads as wall-rim");
+        }),
+        ("roles_dark_floor_light_wall", () =>
+        {
+            var b = LoadArt(DungeonArt, c => c == '#' ? Rock : c == 'W' ? Sandstone : DarkWall);
+            var r = ColorRoles.Infer(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex);
+            Check(r.Floor == 1 && r.Wall == 2, $"classic order still works, got floor {r.Floor} wall {r.Wall}");
+        }),
+        ("roles_bright_background", () =>
+        {
+            // White background: background is the brightest color, not index 0.
+            var b = LoadArt(DungeonArt, c => c == '#' ? new PngRenderer.Rgba(250, 250, 250) : c == 'W' ? DarkWall : Sandstone);
+            Check(b.BackgroundColorIndex == 2, $"background from the border, got {b.BackgroundColorIndex}");
+            var r = ColorRoles.Infer(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex);
+            Check(r.Floor == IndexOf(b, Sandstone) && r.Wall == IndexOf(b, DarkWall), $"got floor {r.Floor} wall {r.Wall}");
+        }),
+        ("roles_overrides", () =>
+        {
+            var b = LoadArt(DungeonArt, c => c == '#' ? Rock : c == 'W' ? DarkWall : Sandstone);
+            var r = ColorRoles.Resolve(false, floorOverride: 1, wallOverride: 2, b.Pixels, b.Width, b.Height, 3, 0);
+            Check(r.Floor == 1 && r.Wall == 2, "explicit floor and wall win over the picture");
+            bool threw = false;
+            try { ColorRoles.Resolve(false, floorOverride: 5, wallOverride: -1, b.Pixels, b.Width, b.Height, 3, 0); }
+            catch (ArgumentException) { threw = true; }
+            Check(threw, "out-of-range floor is refused");
+            var p = WfrQud.Profiles.ProfileLibrary.Resolve("repair", 9, 45, null, null, null, bgColor: 1, floorColor: 2, wallColor: 0);
+            Check(p.BgColor == 1 && p.FloorColor == 2 && p.WallColor == 0, "cli overrides land on the profile");
+            var json = System.Text.Json.JsonSerializer.Deserialize<WfrQud.Profiles.ProfileTargetConfig>("""{"WallRim":true,"FloorColor":2,"WallColor":1,"BgColor":0}""")!;
+            Check(json.WallRim && json.FloorColor == 2 && json.WallColor == 1 && json.BgColor == 0, "json profiles carry them");
+        }),
+        ("roles_dungeon_run_uses_shape", () =>
+        {
+            var b = LoadArt(DungeonArt, c => c == '#' ? Rock : c == 'W' ? DarkWall : Sandstone);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("dungeon", 4, 30, null, 24, 16) with { AutoCropBorder = false };
+            var r = WfrCompiler.Run(b, profile, iterations: 64, rolloutsPerCandidate: 4, quiet: true, confirmRollouts: 0, auditRollouts: 0);
+            Check(r.Profile.FloorColor == IndexOf(b, Sandstone), $"dungeon scores the sandstone as floor, got {r.Profile.FloorColor}");
+            Check(r.Profile.WallColor == IndexOf(b, DarkWall), $"and the dark color as wall, got {r.Profile.WallColor}");
+            Check(r.Context.Roles.Floor == r.Profile.FloorColor, "context agrees");
+            var bgRun = WfrCompiler.Run(b, profile with { BgColor = 1 }, iterations: 64, rolloutsPerCandidate: 4, quiet: true, confirmRollouts: 0, auditRollouts: 0);
+            Check(bgRun.Original.BackgroundColorIndex == 1, "bg override applies");
+        }),
+        ("roles_match_legacy_on_inputs", () =>
+        {
+            // Where the old check could answer (bg 0), the shape-based one agrees on every bundled input and preset.
+            int rims = 0, total = 0;
+            foreach (var b in BundledInputs())
+            {
+                total++;
+                if (b.BackgroundColorIndex != 0) continue;
+                bool legacy = LegacyWallRim(b.Pixels, b.Width, b.Height, b.Palette.Length, 0);
+                var r = ColorRoles.Infer(b.Pixels, b.Width, b.Height, b.Palette.Length, 0);
+                Check(r.WallRim == legacy, $"{b.Name}: legacy {legacy}, now {r.WallRim} (floor {r.Floor} wall {r.Wall}, k {b.Palette.Length}, {string.Join(" ", b.Palette)})");
+                if (legacy) { rims++; Check(r.Floor == 1, $"{b.Name}: floor stays 1, got {r.Floor}"); }
+            }
+            Console.WriteLine($"    {total} bitmaps, {rims} wall-rim");
+        }),
+
+        // ---- #15 symmetry-aware motifs, wrapped novelty mask -----------------------------
+        ("motif_canonical_orbits", () =>
+        {
+            int k = 0x1234;                 // 1 2 / 3 4
+            int rot = 0x3142, mir = 0x2143; // rotated 90, mirrored
+            Check(UniversalMetrics.CanonicalMotif(k, 1) == k, "sym 1 is identity");
+            Check(UniversalMetrics.CanonicalMotif(k, 2) == UniversalMetrics.CanonicalMotif(mir, 2), "sym 2 folds mirrors");
+            Check(UniversalMetrics.CanonicalMotif(k, 2) != UniversalMetrics.CanonicalMotif(rot, 2), "sym 2 keeps rotations apart");
+            Check(UniversalMetrics.CanonicalMotif(k, 4) == UniversalMetrics.CanonicalMotif(rot, 4), "sym 4 folds rotations");
+            Check(UniversalMetrics.CanonicalMotif(k, 4) != UniversalMetrics.CanonicalMotif(mir, 4), "sym 4 keeps mirrors apart");
+            Check(UniversalMetrics.CanonicalMotif(k, 8) == UniversalMetrics.CanonicalMotif(rot, 8) && UniversalMetrics.CanonicalMotif(k, 8) == UniversalMetrics.CanonicalMotif(mir, 8), "sym 8 folds both");
+        }),
+        ("motif_mirrored_output_scores_full", () =>
+        {
+            // "\" diagonal stripes in, "/" stripes out: a pure mirror of the input.
+            const int n = 12;
+            var input = new byte[n * n]; var output = new byte[n * n];
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++)
+                {
+                    input[y * n + x] = (byte)(((x - y) % 3 + 3) % 3 == 0 ? 1 : 0);
+                    output[y * n + x] = (byte)((x + y) % 3 == 0 ? 1 : 0);
+                }
+            var t1 = UniversalMetrics.Extract2x2Motifs(input, n, n, periodic: false, symmetry: 1);
+            var t8 = UniversalMetrics.Extract2x2Motifs(input, n, n, periodic: false, symmetry: 8);
+            double blind = UniversalMetrics.MotifCosine(t1, output, n, n, 1);
+            double aware = UniversalMetrics.MotifCosine(t8, output, n, n, 8);
+            Check(aware > 0.999, $"mirrored output matches under sym 8, got {aware:F3}");
+            Check(blind < 0.9, $"and was penalised before, got {blind:F3}");
+        }),
+        ("novel_mask_wraps_when_periodic", () =>
+        {
+            // A lone 1 in the corner: only a wrapped 3x3 sees it from the opposite border.
+            const int w = 6, h = 5;
+            var px = new byte[w * h];
+            px[0] = 1;
+            var codes = WfrCompiler.Collect3x3Codes(new byte[w * h], w, h, 1, periodicInput: true); // all-zero patterns only
+            var flat = WfrCompiler.ComputeNovelPatternMask(px, w, h, codes, periodic: false);
+            var wrap = WfrCompiler.ComputeNovelPatternMask(px, w, h, codes, periodic: true);
+            Check(!flat[0] && !flat[w - 1] && !flat[(h - 1) * w + (w - 1)], "non-periodic skips the border");
+            Check(wrap[0] && wrap[w - 1] && wrap[(h - 1) * w] && wrap[(h - 1) * w + (w - 1)], "periodic checks border cells through the wrap");
+            Check(flat[1 * w + 1] && wrap[1 * w + 1], "interior agrees");
+        }),
+
+        // ---- #12 report rows -------------------------------------------------------------
+        ("canyon_rows_wall_rim", () =>
+        {
+            var mask = AllCarvable(4, 1);
+            byte[] sym = [0, 2, 1, 3]; // rock, floor(2), wall(1), other
+            var rim = CanyonRows.Build(sym, mask, new ColorRoles(0, Floor: 2, Wall: 1));
+            Check(rim[0] == "#.X#", $"wall-rim rows use the roles, got '{rim[0]}'");
+            var plain = CanyonRows.Build(sym, mask, new ColorRoles(0));
+            Check(plain[0] == "#...", $"plain rows: background is rock, got '{plain[0]}'");
+        }),
+        ("profile_error_lists_dungeon", () =>
+        {
+            try { WfrQud.Profiles.ProfileLibrary.Resolve("nope", 9, 45, null, null, null); Check(false, "should throw"); }
+            catch (ArgumentException e) { Check(e.Message.Contains("dungeon"), e.Message); }
         }),
     ];
 

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using WfrQud.Core;
@@ -17,6 +18,88 @@ public static class WfrWebServer
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
 
+    /// <summary>
+    /// Per-process secret baked into the page and sent back as <c>X-Wfr-Token</c> on every POST.
+    /// Another origin can't read the page, so it can't learn the token or forge a request.
+    /// </summary>
+    private static readonly string SessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+
+    /// <summary>One compile at a time: a new one (or stop) cancels the one before it.</summary>
+    private static readonly JobSlot CompileJobs = new();
+
+    /// <summary>One size check at a time, kept apart so it never stops a compile's audit.</summary>
+    private static readonly JobSlot SizeJobs = new();
+
+    /// <summary>
+    /// A single-flight job slot. <see cref="Begin"/> cancels whatever holds the slot, waits for it to
+    /// let go, then takes it, so two heavy jobs never share the cores.
+    /// </summary>
+    internal sealed class JobSlot
+    {
+        private readonly object _gate = new();
+        private readonly SemaphoreSlim _running = new(1, 1);
+        private CancellationTokenSource? _current;
+
+        /// <summary>Throws <see cref="OperationCanceledException"/> if a newer job or a stop cancels this one while it waits.</summary>
+        public Lease Begin()
+        {
+            var cts = new CancellationTokenSource();
+            lock (_gate)
+            {
+                _current?.Cancel();
+                _current = cts;
+            }
+            try
+            {
+                _running.Wait(cts.Token);
+            }
+            catch
+            {
+                Forget(cts);
+                cts.Dispose();
+                throw;
+            }
+            return new Lease(this, cts);
+        }
+
+        /// <summary>Cancels the job holding (or waiting for) the slot. False when there is none.</summary>
+        public bool Stop()
+        {
+            lock (_gate)
+            {
+                if (_current is null) return false;
+                _current.Cancel();
+                return true;
+            }
+        }
+
+        private void Forget(CancellationTokenSource cts)
+        {
+            lock (_gate)
+                if (ReferenceEquals(_current, cts)) _current = null;
+        }
+
+        internal sealed class Lease(JobSlot slot, CancellationTokenSource cts) : IDisposable
+        {
+            private int _disposed;
+            public CancellationToken Token => cts.Token;
+
+            public void Cancel()
+            {
+                lock (slot._gate)
+                    if (_disposed == 0) cts.Cancel();
+            }
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+                slot.Forget(cts);
+                slot._running.Release();
+                lock (slot._gate) cts.Dispose();
+            }
+        }
+    }
+
     public sealed class CompileRequestDto
     {
         public string Name { get; set; } = "sample";
@@ -31,6 +114,9 @@ public static class WfrWebServer
         public bool PeriodicInput { get; set; } = true;
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
+        /// <summary>Wall-rim floor / wall color (-1 = found from the picture).</summary>
+        public int FloorColor { get; set; } = -1;
+        public int WallColor { get; set; } = -1;
         public bool AutoCrop { get; set; } = false;
         public int Iterations { get; set; } = 640;
         public int Rollouts { get; set; } = 8;
@@ -59,6 +145,8 @@ public static class WfrWebServer
         public bool PeriodicInput { get; set; } = true;
         public bool PeriodicOutput { get; set; } = false;
         public int GroundColor { get; set; } = -1;
+        public int FloorColor { get; set; } = -1;
+        public int WallColor { get; set; } = -1;
         public int GenW { get; set; } = 44;
         public int GenH { get; set; } = 30;
         public int Count { get; set; } = 4;
@@ -152,11 +240,25 @@ public static class WfrWebServer
             string path = ctx.Request.Url?.AbsolutePath ?? "/";
             string method = ctx.Request.HttpMethod.ToUpperInvariant();
 
+            // DNS rebinding: a page on evil.example can re-point its own name at 127.0.0.1 and then
+            // talk to us as "same origin". Its requests still carry its own Host, so only answer ours.
+            if (!IsLocalHost(ctx.Request.Headers["Host"], ctx.Request.LocalEndPoint?.Port ?? 0))
+            {
+                WriteJson(ctx.Response, 403, new { error = "Host not allowed." });
+                return;
+            }
+
             // Browsers attach Origin to every cross-site POST. Without this check any web page the
             // user has open could drive the solver (or point HostpoolDir at a folder) blind.
             if (method != "GET" && !IsLocalOrigin(ctx.Request.Headers["Origin"]))
             {
                 WriteJson(ctx.Response, 403, new { error = "Cross-origin requests are not allowed." });
+                return;
+            }
+
+            if (method == "POST" && path.StartsWith("/api/", StringComparison.Ordinal) && !HasSessionToken(ctx.Request.Headers["X-Wfr-Token"]))
+            {
+                WriteJson(ctx.Response, 403, new { error = "Studio token missing or stale. Reload the page." });
                 return;
             }
 
@@ -166,7 +268,8 @@ public static class WfrWebServer
                 string page = UiHtml
                     .Replace("__DEFAULT_HOSTPOOL__", JsonSerializer.Serialize(defaultHostpool ?? ""))
                     .Replace("__DEFAULT_ITERS__", defIters.ToString())
-                    .Replace("__THREADS__", Environment.ProcessorCount.ToString());
+                    .Replace("__THREADS__", Environment.ProcessorCount.ToString())
+                    .Replace("__WFR_TOKEN__", JsonSerializer.Serialize(SessionToken));
                 WriteBytes(ctx.Response, 200, "text/html; charset=utf-8", Encoding.UTF8.GetBytes(page));
                 return;
             }
@@ -222,7 +325,7 @@ public static class WfrWebServer
                     width = bmp.Width,
                     height = bmp.Height,
                     pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
-                    palette = bmp.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
+                    palette = PngRenderer.PaletteToJson(bmp.Palette),
                     bgColor = (int)bmp.BackgroundColorIndex
                 });
                 return;
@@ -321,7 +424,7 @@ public static class WfrWebServer
                 if (ok && nextMap is not null && req.OriginalSamplePixels is { Length: > 0 } op && op.Length == samplePx.Length)
                 {
                     var origCodes = WfrCompiler.Collect3x3Codes(op.Select(v => (byte)v).ToArray(), req.Width, req.Height, req.Symmetry, req.PeriodicInput);
-                    novel = WfrCompiler.ComputeNovelPatternMask(nextMap, mw, mh, origCodes).Select(b => b ? 1 : 0).ToArray();
+                    novel = WfrCompiler.ComputeNovelPatternMask(nextMap, mw, mh, origCodes, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray();
                 }
 
                 WriteJson(ctx.Response, 200, new
@@ -349,8 +452,8 @@ public static class WfrWebServer
                 var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, req.ColorCount, req.BgColor, "pixels");
                 int count = Math.Clamp(req.Count, 1, 8);
                 bool isCanyon = req.Profile.Equals("warren", StringComparison.OrdinalIgnoreCase);
-                bool isWallRim = req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase)
-                    || UniversalMetrics.IsWallRimEncoding(pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor);
+                var roles = ColorRoles.Resolve(req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
+                    pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor);
 
                 var model = OverlappingModel3x3.Compile(
                     pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
@@ -396,7 +499,7 @@ public static class WfrWebServer
                         if (ok && sym is not null)
                         {
                             passed++;
-                            samples.Add(new { ok = true, kind = "canyon", label = $"#{i + 1} · {mask.Name}", w = mask.Width, h = mask.Height, rows = BuildCanyonRows(sym, mask, isWallRim) });
+                            samples.Add(new { ok = true, kind = "canyon", label = $"#{i + 1} · {mask.Name}", w = mask.Width, h = mask.Height, rows = CanyonRows.Build(sym, mask, roles) });
                         }
                         else
                         {
@@ -411,7 +514,7 @@ public static class WfrWebServer
                         {
                             passed++;
                             int[]? novel = origCodes is not null
-                                ? WfrCompiler.ComputeNovelPatternMask(sym, gw, gh, origCodes).Select(b => b ? 1 : 0).ToArray()
+                                ? WfrCompiler.ComputeNovelPatternMask(sym, gw, gh, origCodes, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray()
                                 : null;
                             samples.Add(new { ok = true, kind = "indexed", label = $"Roll #{i + 1}", w = gw, h = gh, pixels = sym.Select(b => (int)b).ToArray(), novel });
                         }
@@ -433,12 +536,21 @@ public static class WfrWebServer
                 return;
             }
 
+            if (method == "POST" && path == "/api/stop")
+            {
+                WriteJson(ctx.Response, 200, new { stopped = CompileJobs.Stop() });
+                return;
+            }
+
             if (method == "POST" && (path == "/api/compile" || path == "/api/compile-stream"))
             {
                 using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
                 string body = reader.ReadToEnd();
                 var req = JsonSerializer.Deserialize<CompileRequestDto>(body, JsonOpts)
                     ?? throw new InvalidDataException("Invalid compile request JSON.");
+
+                // Starting a compile stops the previous one and waits for its cores to come back.
+                using var job = CompileJobs.Begin();
 
                 if (path == "/api/compile-stream")
                 {
@@ -448,17 +560,30 @@ public static class WfrWebServer
                     ctx.Response.Headers["Cache-Control"] = "no-cache";
                     ctx.Response.Headers["X-Accel-Buffering"] = "no";
 
+                    // HttpListener has no disconnect event, so a failed write is how we learn the tab
+                    // went away. Cancel the job then; nobody is left to read the rest.
+                    bool clientGone = false;
                     void SendLine(object payload)
                     {
-                        byte[] line = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload) + "\n");
-                        ctx.Response.OutputStream.Write(line, 0, line.Length);
-                        ctx.Response.OutputStream.Flush();
+                        if (clientGone) return;
+                        try
+                        {
+                            byte[] line = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload) + "\n");
+                            ctx.Response.OutputStream.Write(line, 0, line.Length);
+                            ctx.Response.OutputStream.Flush();
+                        }
+                        catch (Exception ex) when (ex is IOException or HttpListenerException or ObjectDisposedException)
+                        {
+                            clientGone = true;
+                            job.Cancel();
+                        }
                     }
 
                     try
                     {
                         bool isCanyonReq = req.Profile.Equals("warren", StringComparison.OrdinalIgnoreCase);
                         HashSet<ulong>? origCodesCache = null;
+                        ColorRoles? liveRoles = null;
                         CanyonMask? previewMask = null;
                         if (isCanyonReq)
                         {
@@ -469,19 +594,19 @@ public static class WfrWebServer
                             if (cs.Length > 0) previewMask = cs[0];
                         }
 
-                        var res = RunCompile(req, defaultHostpool, auditRollouts: 0, onProgress: snap =>
+                        var res = RunCompile(req, defaultHostpool, auditRollouts: 0, job.Token, onProgress: snap =>
                         {
                             origCodesCache ??= WfrCompiler.Collect3x3Codes(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Symmetry, req.PeriodicInput);
-                            bool isWallRim = req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase)
-                                || UniversalMetrics.IsWallRimEncoding(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Palette.Length, (byte)req.BgColor);
+                            liveRoles ??= ColorRoles.Resolve(req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
+                                snap.OriginalBitmap, snap.Bw, snap.Bh, req.Palette.Length, (byte)req.BgColor);
 
                             object? MakeLiveSample(byte[]? px, bool withNovel)
                             {
                                 if (px is null) return null;
                                 if (isCanyonReq && previewMask is not null && px.Length == previewMask.Width * previewMask.Height)
-                                    return new { kind = "canyon", w = previewMask.Width, h = previewMask.Height, rows = BuildCanyonRows(px, previewMask, isWallRim) };
+                                    return new { kind = "canyon", w = previewMask.Width, h = previewMask.Height, rows = CanyonRows.Build(px, previewMask, liveRoles.Value) };
                                 int[]? novel = withNovel
-                                    ? WfrCompiler.ComputeNovelPatternMask(px, snap.SampleW, snap.SampleH, origCodesCache).Select(b => b ? 1 : 0).ToArray()
+                                    ? WfrCompiler.ComputeNovelPatternMask(px, snap.SampleW, snap.SampleH, origCodesCache, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray()
                                     : null;
                                 return new { kind = "indexed", w = snap.SampleW, h = snap.SampleH, pixels = px.Select(b => (int)b).ToArray(), novel };
                             }
@@ -521,10 +646,14 @@ public static class WfrWebServer
                             {
                                 if (el is null) return;
                                 SendLine(new { type = "audit", bx = el.BinX, by = el.BinY, fitness = Math.Round(el.Eval.Fitness, 2), metrics = el.Eval.Metrics, pass = PassObj(el.Eval) });
-                            });
+                            }, cancellationToken: job.Token);
                             SendLine(new { type = "audit", original = true, metrics = audited.OriginalEval.Metrics, pass = PassObj(audited.OriginalEval) });
                             SendLine(new { type = "audit-done" });
                         }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        SendLine(new { type = "cancelled" });
                     }
                     catch (Exception ex)
                     {
@@ -537,7 +666,7 @@ public static class WfrWebServer
                     return;
                 }
 
-                var resultObj = BuildCompilePayload(RunCompile(req, defaultHostpool, auditRollouts: Math.Clamp(req.Audit, 0, 400), onProgress: null));
+                var resultObj = BuildCompilePayload(RunCompile(req, defaultHostpool, auditRollouts: Math.Clamp(req.Audit, 0, 400), job.Token, onProgress: null));
                 WriteJson(ctx.Response, 200, resultObj);
                 return;
             }
@@ -550,7 +679,8 @@ public static class WfrWebServer
                 var palette = ToValidatedPalette(req.Palette);
                 var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, palette.Length, req.BgColor, "pixels");
                 var profile = ResolveRequestProfile(req);
-                var points = WfrCompiler.SizeCurve(pixels, req.Width, req.Height, palette.Length, (byte)req.BgColor, profile);
+                using var job = SizeJobs.Begin();
+                var points = WfrCompiler.SizeCurve(pixels, req.Width, req.Height, palette.Length, (byte)req.BgColor, profile, cancellationToken: job.Token);
                 WriteJson(ctx.Response, 200, new
                 {
                     points = points.Select(p => new { w = p.Width, h = p.Height, pass = PassObj(p.Pass, audited: true), clamped = p.Clamped }).ToArray()
@@ -562,8 +692,10 @@ public static class WfrWebServer
         }
         catch (Exception ex)
         {
-            int status = ex is InvalidDataException or ArgumentException or JsonException or NotSupportedException ? 400 : 500;
-            try { WriteJson(ctx.Response, status, new { error = ex.Message }); } catch { }
+            int status = ex is OperationCanceledException ? 409
+                : ex is InvalidDataException or ArgumentException or JsonException or NotSupportedException ? 400 : 500;
+            string msg = ex is OperationCanceledException ? "Cancelled." : ex.Message;
+            try { WriteJson(ctx.Response, status, new { error = msg }); } catch { }
         }
     }
 
@@ -573,6 +705,27 @@ public static class WfrWebServer
     {
         if (string.IsNullOrEmpty(origin)) return true; // non-browser client (curl, scripts)
         return Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.IsLoopback;
+    }
+
+    /// <summary>
+    /// True when a Host header names this machine by a loopback name (localhost, 127.0.0.1, [::1])
+    /// on the port we listen on. <paramref name="port"/> 0 skips the port check.
+    /// </summary>
+    internal static bool IsLocalHost(string? host, int port)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return false;
+        if (!Uri.TryCreate("http://" + host.Trim() + "/", UriKind.Absolute, out var uri)) return false;
+        if (uri.UserInfo.Length > 0 || uri.PathAndQuery != "/") return false;
+        if (uri.Host is not ("localhost" or "127.0.0.1" or "[::1]")) return false;
+        return port == 0 || uri.Port == port;
+    }
+
+    internal static bool HasSessionToken(string? token) => IsSessionToken(token, SessionToken);
+
+    internal static bool IsSessionToken(string? token, string expected)
+    {
+        if (string.IsNullOrEmpty(token)) return false;
+        return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(expected));
     }
 
     /// <summary>
@@ -611,8 +764,9 @@ public static class WfrWebServer
         {
             var c = palette[i];
             if (c is null || c.Length < 3)
-                throw new InvalidDataException($"Palette entry {i} must be [r, g, b].");
-            result[i] = new PngRenderer.Rgba((byte)Math.Clamp(c[0], 0, 255), (byte)Math.Clamp(c[1], 0, 255), (byte)Math.Clamp(c[2], 0, 255));
+                throw new InvalidDataException($"Palette entry {i} must be [r, g, b] or [r, g, b, a].");
+            byte alpha = c.Length >= 4 ? (byte)Math.Clamp(c[3], 0, 255) : (byte)255;
+            result[i] = new PngRenderer.Rgba((byte)Math.Clamp(c[0], 0, 255), (byte)Math.Clamp(c[1], 0, 255), (byte)Math.Clamp(c[2], 0, 255), alpha);
         }
         return result;
     }
@@ -636,11 +790,13 @@ public static class WfrWebServer
             req.Profile, req.MinSize, req.MaxSize, req.Symmetry, req.GenW, req.GenH,
             periodicInput: req.PeriodicInput,
             periodicOutput: req.PeriodicOutput,
-            groundColor: req.GroundColor);
+            groundColor: req.GroundColor,
+            floorColor: req.FloorColor >= 0 ? req.FloorColor : null,
+            wallColor: req.WallColor >= 0 ? req.WallColor : null);
         return profile with { AutoCropBorder = req.AutoCrop && (req.LockMask is null || !req.LockMask.Any(x => x)) };
     }
 
-    private static WfrCompileResult RunCompile(CompileRequestDto req, string? defaultHostpool, int auditRollouts, Action<WfrProgressSnapshot>? onProgress)
+    private static WfrCompileResult RunCompile(CompileRequestDto req, string? defaultHostpool, int auditRollouts, CancellationToken cancellationToken, Action<WfrProgressSnapshot>? onProgress)
     {
         var palette = ToValidatedPalette(req.Palette);
         var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, palette.Length, req.BgColor, "pixels");
@@ -671,7 +827,8 @@ public static class WfrWebServer
             quiet: true,
             onProgress: onProgress,
             confirmRollouts: Math.Clamp(req.Confirm, 0, 60),
-            auditRollouts: auditRollouts);
+            auditRollouts: auditRollouts,
+            cancellationToken: cancellationToken);
         return res;
     }
 
@@ -683,7 +840,7 @@ public static class WfrWebServer
             profile.Symmetry, profile.PeriodicInput);
 
         bool isCanyon = profile.Mode == "canyon" && res.Canyons is { Length: > 0 };
-        bool isWallRim = profile.FloorColor >= 0 || UniversalMetrics.IsWallRimEncoding(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex);
+        var roles = res.Context?.Roles ?? ColorRoles.Resolve(profile, res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex);
 
         object? beforeSample = null;
         if (res.OriginalEval.SamplePixels.Length > 0)
@@ -691,7 +848,7 @@ public static class WfrWebServer
             if (isCanyon)
             {
                 var m = res.Canyons![0];
-                beforeSample = new { kind = "canyon", w = m.Width, h = m.Height, rows = BuildCanyonRows(res.OriginalEval.SamplePixels[0], m, isWallRim) };
+                beforeSample = new { kind = "canyon", w = m.Width, h = m.Height, rows = CanyonRows.Build(res.OriginalEval.SamplePixels[0], m, roles) };
             }
             else
             {
@@ -726,12 +883,12 @@ public static class WfrWebServer
                             label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : m.Name,
                             w = m.Width,
                             h = m.Height,
-                            rows = BuildCanyonRows(ev.SamplePixels[s], m, isWallRim)
+                            rows = CanyonRows.Build(ev.SamplePixels[s], m, roles)
                         });
                     }
                     else
                     {
-                        var novel = WfrCompiler.ComputeNovelPatternMask(ev.SamplePixels[s], ev.SampleWidth, ev.SampleHeight, origCodes);
+                        var novel = WfrCompiler.ComputeNovelPatternMask(ev.SamplePixels[s], ev.SampleWidth, ev.SampleHeight, origCodes, profile.PeriodicOutput);
                         samples.Add(new
                         {
                             kind = "indexed",
@@ -768,7 +925,9 @@ public static class WfrWebServer
             bw = res.Original.Width,
             bh = res.Original.Height,
             bgColor = (int)res.Original.BackgroundColorIndex,
-            palette = res.Original.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
+            floorColor = roles.Floor,
+            wallColor = roles.Wall,
+            palette = PngRenderer.PaletteToJson(res.Original.Palette),
             original = res.Original.Pixels.Select(b => (int)b).ToArray(),
             lockMask = res.LockMask?.Select(b => b ? 1 : 0).ToArray(),
             origPatterns = res.OriginalEval.PatternCount,
@@ -855,7 +1014,7 @@ public static class WfrWebServer
                         width = bmp.Width,
                         height = bmp.Height,
                         pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
-                        palette = bmp.Palette.Select(c => new[] { (int)c.R, (int)c.G, (int)c.B }).ToArray(),
+                        palette = PngRenderer.PaletteToJson(bmp.Palette),
                         bgColor = (int)bmp.BackgroundColorIndex
                     });
                 }
@@ -935,7 +1094,7 @@ public static class WfrWebServer
                     width = bmp.Width,
                     height = bmp.Height,
                     pixels = bmp.Pixels.Select(b => (int)b).ToArray(),
-                    palette = bmp.Palette.Select(col => new[] { (int)col.R, (int)col.G, (int)col.B }).ToArray(),
+                    palette = PngRenderer.PaletteToJson(bmp.Palette),
                     bgColor = (int)bmp.BackgroundColorIndex
                 });
             }
@@ -946,25 +1105,6 @@ public static class WfrWebServer
         }
 
         return list;
-    }
-
-    private static string[] BuildCanyonRows(byte[] sym, CanyonMask mask, bool wallRimMode = false)
-    {
-        var rows = new string[mask.Height];
-        for (int y = 0; y < mask.Height; y++)
-        {
-            var buf = new char[mask.Width];
-            for (int x = 0; x < mask.Width; x++)
-            {
-                int i = y * mask.Width + x;
-                if (mask.Cells[i] == MaskCell.Air) buf[x] = mask.OriginalChars[i];
-                else if (mask.Cells[i] == MaskCell.Shell) buf[x] = mask.OriginalChars[i] == 'X' ? 'X' : '#';
-                else if (wallRimMode) buf[x] = sym[i] == 1 ? '.' : (sym[i] == 2 ? 'X' : '#');
-                else buf[x] = sym[i] == 0 ? '#' : '.';
-            }
-            rows[y] = new string(buf);
-        }
-        return rows;
     }
 
     private static void WriteJson(HttpListenerResponse resp, int status, object data)
@@ -1494,6 +1634,18 @@ public static class WfrWebServer
             <select id="selGround"><option value="-1">none</option></select>
           </div>
           <div class="field">
+            <label for="selBg">background</label>
+            <select id="selBg"></select>
+          </div>
+          <div class="field">
+            <label for="selFloor">floor</label>
+            <select id="selFloor"><option value="-1">auto</option></select>
+          </div>
+          <div class="field">
+            <label for="selWall">wall</label>
+            <select id="selWall"><option value="-1">auto</option></select>
+          </div>
+          <div class="field">
             <label for="inRollouts">rollouts per candidate</label>
             <input type="number" id="inRollouts" value="8" min="4" max="20">
           </div>
@@ -1586,6 +1738,13 @@ public static class WfrWebServer
 
 <script>
 const DEFAULT_HOSTPOOL = __DEFAULT_HOSTPOOL__;
+const WFR_TOKEN = __WFR_TOKEN__;
+// Every POST carries the per-run token the server baked into this page.
+function postApi(url, body, opts = {}) {
+  const headers = { 'X-Wfr-Token': WFR_TOKEN };
+  if (typeof body === 'string') headers['Content-Type'] = 'application/json';
+  return fetch(url, { method: 'POST', headers, body, signal: opts.signal });
+}
 document.getElementById('inHostpool').value = DEFAULT_HOSTPOOL;
 
 let currentBmp = null;   // { name, width, height, pixels, palette, bgColor }
@@ -1622,17 +1781,47 @@ function cellInk(r, g, b) {
   const dark = (L + 0.05) / 0.0505, light = 1.05 / (L + 0.05);
   return dark >= light ? '#010507' : '#ffffff';
 }
+// Transparent palette entries draw as a checkerboard in two of the theme's own blues, so they
+// read as "empty" instead of black. One shared pattern, aligned to each canvas's origin.
+let checkerFill = null;
+function checker() {
+  if (!checkerFill) {
+    const css = getComputedStyle(document.documentElement);
+    const c = document.createElement('canvas');
+    c.width = c.height = 8;
+    const x = c.getContext('2d');
+    x.fillStyle = css.getPropertyValue('--bg').trim() || '#040b10';
+    x.fillRect(0, 0, 8, 8);
+    x.fillStyle = css.getPropertyValue('--deep-navy').trim() || '#05223d';
+    x.fillRect(0, 0, 4, 4); x.fillRect(4, 4, 4, 4);
+    checkerFill = x.createPattern(c, 'repeat');
+  }
+  return checkerFill;
+}
 function rgb(pal, idx) {
+  const o = pal && pal[idx];
+  if (o && o.length > 3 && o[3] < 128) return checker();
   const dp = displayPalette(pal);
   const c = (dp && dp[idx]) || [255, 0, 255];
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
+function colorLabel(c, i) {
+  return c.length > 3 && c[3] < 128 ? `color ${i} (transparent)` : `color ${i} (rgb ${c[0]},${c[1]},${c[2]})`;
+}
+document.getElementById('selBg').addEventListener('change', e => { if (currentBmp) currentBmp.bgColor = Number(e.target.value); });
+
 function loadBitmapIntoEditor(b) {
   currentBmp = b;
   lockMask = new Array(b.width * b.height).fill(false);
   const selG = document.getElementById('selGround');
-  selG.innerHTML = '<option value="-1">none</option>' + b.palette.map((c, i) => `<option value="${i}">color ${i} (rgb ${c[0]},${c[1]},${c[2]})</option>`).join('');
+  const colorOpts = b.palette.map((c, i) => `<option value="${i}">${colorLabel(c, i)}</option>`).join('');
+  selG.innerHTML = '<option value="-1">none</option>' + colorOpts;
+  const selBg = document.getElementById('selBg');
+  selBg.innerHTML = colorOpts;
+  selBg.value = String(b.bgColor ?? 0);
+  document.getElementById('selFloor').innerHTML = '<option value="-1">auto</option>' + colorOpts;
+  document.getElementById('selWall').innerHTML = '<option value="-1">auto</option>' + colorOpts;
   if (b.recommendedProfile) document.getElementById('selProfile').value = b.recommendedProfile;
   if (b.recommendedSym) document.getElementById('selSym').value = String(b.recommendedSym);
   if (b.recommendedGround !== undefined) selG.value = String(b.recommendedGround);
@@ -1735,7 +1924,7 @@ fi.onchange = () => { if (fi.files[0]) uploadPng(fi.files[0]); };
 
 async function uploadPng(file) {
   setStatus(`loading ${file.name}...`);
-  const resp = await fetch(`/api/decode-png?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+  const resp = await postApi(`/api/decode-png?name=${encodeURIComponent(file.name)}`, file);
   const data = await resp.json();
   if (data.error) { setStatus('error: ' + lcFirst(data.error), true); return; }
   loadBitmapIntoEditor(data);
@@ -1993,13 +2182,33 @@ function renderLiveProgress(p) {
   }
 }
 
+// While a compile runs, the compile button is its stop button.
+let compileCtl = null;
+let stopRequested = false;
+async function stopCompile() {
+  if (!compileCtl || stopRequested) return;
+  stopRequested = true;
+  const ctl = compileCtl;
+  document.getElementById('btnRun').disabled = true;
+  setStatus('stopping...');
+  try { await postApi('/api/stop', '{}'); } catch { }
+  // If the server never answers the stream, drop the connection; that cancels the job too.
+  setTimeout(() => ctl.abort(), 3000);
+}
+
 document.getElementById('btnRun').onclick = async () => {
+  if (compileCtl) { stopCompile(); return; }
   if (!currentBmp) return;
   stopAnimations();
   const btn = document.getElementById('btnRun');
   const progWrap = document.getElementById('progWrap');
   const progFill = document.getElementById('progFill');
-  btn.disabled = true;
+  const ctl = new AbortController();
+  compileCtl = ctl;
+  stopRequested = false;
+  btn.textContent = 'stop';
+  let stopped = false;
+  let finalData = null;
   progWrap.classList.add('active');
   progFill.style.width = '3%';
   wfcBg.setCompiling(true);
@@ -2019,6 +2228,8 @@ document.getElementById('btnRun').onclick = async () => {
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
       groundColor: Number(document.getElementById('selGround').value),
+      floorColor: Number(document.getElementById('selFloor').value),
+      wallColor: Number(document.getElementById('selWall').value),
       autoCrop: document.getElementById('chkCrop').checked,
       iterations: Number(document.getElementById('inIters').value),
       rollouts: Number(document.getElementById('inRollouts').value),
@@ -2029,13 +2240,12 @@ document.getElementById('btnRun').onclick = async () => {
       genH: Number(document.getElementById('inGenH').value),
       hostpoolDir: document.getElementById('inHostpool').value
     };
-    const resp = await fetch('/api/compile-stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const resp = await postApi('/api/compile-stream', JSON.stringify(payload), { signal: ctl.signal });
     if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
 
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
-    let finalData = null;
 
     while (true) {
       const { value, done } = await reader.read();
@@ -2051,15 +2261,21 @@ document.getElementById('btnRun').onclick = async () => {
         else if (msg.type === 'done') { finalData = msg.result; showFinal(finalData); }
         else if (msg.type === 'audit') applyAudit(finalData, msg);
         else if (msg.type === 'audit-done') setStatus(doneText(finalData) + ' pass rates audited.');
+        else if (msg.type === 'cancelled') stopped = true;
         else if (msg.type === 'error') throw new Error(msg.error);
       }
     }
 
-    if (!finalData) throw new Error('Stream ended without final compile result.');
+    if (!finalData && !stopped) throw new Error('Stream ended without final compile result.');
   } catch (err) {
-    setStatus(friendlyError(err), true); document.getElementById('resGrid').classList.add('stale');
+    if (!stopRequested) { setStatus(friendlyError(err), true); document.getElementById('resGrid').classList.add('stale'); }
+    stopped = stopRequested;
   } finally {
+    if (stopped) setStatus(finalData ? doneText(finalData) + ' audit stopped.' : 'stopped.');
+    compileCtl = null;
+    stopRequested = false;
     wfcBg.setCompiling(false);
+    btn.textContent = 'compile';
     btn.disabled = false;
     setTimeout(() => progWrap.classList.remove('active'), 650);
   }
@@ -2141,8 +2357,9 @@ async function runSizeCheck() {
       genW: Number(document.getElementById('inGenW').value),
       genH: Number(document.getElementById('inGenH').value)
     };
-    const resp = await fetch('/api/size-curve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const resp = await postApi('/api/size-curve', JSON.stringify(payload));
     const j = await resp.json();
+    if (resp.status === 409) return; // a newer size check replaced this one
     if (!resp.ok) throw new Error(j.error || `HTTP ${resp.status}`);
     if (!j.points.length) { show(' no size check for mask profiles'); return; }
     show(' ' + sizeVerdict(j.points),
@@ -2411,7 +2628,7 @@ function downloadIndexedPng(pixels, palette, w, h, filename) {
     img.data[i * 4] = col[0];
     img.data[i * 4 + 1] = col[1];
     img.data[i * 4 + 2] = col[2];
-    img.data[i * 4 + 3] = 255;
+    img.data[i * 4 + 3] = col.length > 3 ? col[3] : 255;
   }
   ctx.putImageData(img, 0, 0);
   const a = document.createElement('a');
@@ -2506,12 +2723,14 @@ async function runReroll(useSolved) {
       periodicInput: document.getElementById('chkPerIn').checked,
       periodicOutput: document.getElementById('chkPerOut').checked,
       groundColor: Number(document.getElementById('selGround').value),
+      floorColor: lastResult.floorColor ?? -1,
+      wallColor: lastResult.wallColor ?? -1,
       genW: Number(document.getElementById('inGenW').value),
       genH: Number(document.getElementById('inGenH').value),
       count: 4,
       hostpoolDir: document.getElementById('inHostpool').value
     };
-    const resp = await fetch('/api/reroll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const resp = await postApi('/api/reroll', JSON.stringify(payload));
     const data = await resp.json();
     if (data.error) throw new Error(data.error);
     lastReroll = { ...data, isSolved: useSolved };
@@ -2583,7 +2802,7 @@ document.getElementById('btnWatchCollapse').onclick = async () => {
       genW: Number(document.getElementById('inGenW').value),
       genH: Number(document.getElementById('inGenH').value)
     };
-    const resp = await fetch('/api/collapse-trace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const resp = await postApi('/api/collapse-trace', JSON.stringify(payload));
     const data = await resp.json();
     if (data.error) throw new Error(data.error);
 
@@ -2599,13 +2818,19 @@ document.getElementById('btnWatchCollapse').onclick = async () => {
     cv.width = data.w * px;
     cv.height = data.h * px;
     const ctx = cv.getContext('2d');
+    // A cell that ends transparent draws as the checkerboard once its frame color is the transparent
+    // entry's own color, i.e. once it has collapsed there (the frames only carry rgb, no alpha).
+    const tracePal = payload.palette; // the colors the frames were drawn in
+    const isClear = s => { const c = lastResult.palette[s]; return !!c && c.length > 3 && c[3] < 128; };
     let fi = 0;
     traceTimer = setInterval(() => {
       const rgbArr = frames[fi];
       for (let y = 0; y < data.h; y++) {
         for (let x = 0; x < data.w; x++) {
           const o = (y * data.w + x) * 3;
-          ctx.fillStyle = `rgb(${rgbArr[o]},${rgbArr[o+1]},${rgbArr[o+2]})`;
+          const fin = data.finalPixels[y * data.w + x];
+          const clear = isClear(fin) && rgbArr[o] === tracePal[fin][0] && rgbArr[o+1] === tracePal[fin][1] && rgbArr[o+2] === tracePal[fin][2];
+          ctx.fillStyle = clear ? checker() : `rgb(${rgbArr[o]},${rgbArr[o+1]},${rgbArr[o+2]})`;
           ctx.fillRect(x * px, y * px, px, px);
         }
       }
@@ -2641,7 +2866,7 @@ async function tickLivingMorph() {
       mapH: morphH,
       currentMap: morphMap
     };
-    const resp = await fetch('/api/morph-step', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const resp = await postApi('/api/morph-step', JSON.stringify(payload));
     const data = await resp.json();
     if (!morphActive) return;
     if (data.ok && data.pixels) {
