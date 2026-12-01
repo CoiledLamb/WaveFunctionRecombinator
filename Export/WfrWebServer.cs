@@ -2001,7 +2001,7 @@ function drawLockEditor() {
   const basePx = Math.max(3, Math.min(32, fitW, fitH));
   const maxPx = Math.max(basePx, Math.min(64, Math.floor(4096 / Math.max(currentBmp.width, currentBmp.height))));
   const px = Math.max(basePx, Math.min(maxPx, Math.round(basePx * zoom)));
-  zoom = px / basePx;
+  zoom = Math.max(1, Math.min(zoom, maxPx / basePx));   // keep the step value (150%), px is rounded
   c.width = currentBmp.width * px;
   c.height = currentBmp.height * px;
   c.dataset.px = px;
@@ -2734,6 +2734,12 @@ lockCanvas.addEventListener('mousemove', e => {
 lockCanvas.addEventListener('mouseleave', () => drawCursor(-1));
 // ---- zoom & pan -----------------------------------------------------------------------------------
 // Wheel zooms around the cell under the pointer; middle-drag or space+drag pans; 0 goes back to fit.
+// Fixed wheel steps (like aseprite) so the readout lands on round numbers; setZoom still caps at the max.
+const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+function nextZoomStep(dir) {
+  if (dir > 0) return ZOOM_STEPS.find(z => z > zoom + 0.01) ?? zoom;
+  return [...ZOOM_STEPS].reverse().find(z => z < zoom - 0.01) ?? 1;
+}
 function setZoom(z, clientX, clientY) {
   if (!currentBmp) return;
   const view = document.getElementById('canvasView'), c = lockCanvas;
@@ -2752,7 +2758,7 @@ function setZoom(z, clientX, clientY) {
 document.getElementById('canvasView').addEventListener('wheel', e => {
   if (!currentBmp) return;
   e.preventDefault();
-  setZoom(zoom * (e.deltaY < 0 ? 1.25 : 0.8), e.clientX, e.clientY);
+  setZoom(nextZoomStep(e.deltaY < 0 ? 1 : -1), e.clientX, e.clientY);
 }, { passive: false });
 let spaceDown = false, pan = null;
 document.addEventListener('keydown', e => {
