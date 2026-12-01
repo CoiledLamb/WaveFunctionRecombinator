@@ -3,7 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
+    # docs and readme edits don't change any code, so they skip the 5 min run
+    paths-ignore: ['docs/**', '**/*.md']
   pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch:
 
 permissions:
@@ -54,3 +57,13 @@ jobs:
         run: |
           dotnet run --project WfrQud.csproj -c Release --no-build -- export --input inputs/road_web_2color.png --profile network --out output/export-check
           node examples/js/check.mjs output/export-check
+
+      # a red run keeps what the smoke compile wrote (preview.png, html report) so you can see what broke
+      - name: Upload compile output on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-output-${{ matrix.os }}
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 7

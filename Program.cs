@@ -39,6 +39,9 @@ if (mode is "help" or "--help" or "-h")
       --no-crop                       Disable automatic border padding trim
       --confirm <N>                   Fresh rolls a candidate must win again on before taking a grid slot (default 20, 0 = off)
       --audit <N>                     Fresh rolls per elite after the search; pass rates print as a 95% range (default 100, 0 = skip)
+      --crossover <0..1>              Share of children made by splicing two parents' edits (default 0.15, 0 = off)
+      --parents <a.png,b.png>         Hand-edited copies of the input (same size and colors) to splice from
+      --zero-abort <N>                Stop screening a candidate after N rolls with no pass (default 4, 0 = off)
 
       wfr export --input <sample.png> [--n 3] [--sym 8] [--periodic-input true] [--periodic-output false] [--gen-w W --gen-h H] [--out <dir>]
           Write <name>.wfr.json (precompiled patterns, weights, CSR adjacency), a Gumin <name>.samples.xml snippet
@@ -105,6 +108,12 @@ int? wallColorOverride = GetArg(args, "--wall-color") is { } wc ? int.Parse(wc) 
 int rollouts = int.Parse(GetArg(args, "--rollouts") ?? "10");
 int confirmRolls = int.Parse(GetArg(args, "--confirm") ?? "20");
 int auditRolls = int.Parse(GetArg(args, "--audit") ?? "100");
+double heatBias = double.Parse(GetArg(args, "--heat-bias") ?? WfrCompiler.DefaultHeatBias.ToString(System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
+int capRedraws = int.Parse(GetArg(args, "--cap-redraws") ?? WfrCompiler.DefaultCapRedraws.ToString());
+int zeroAbort = int.Parse(GetArg(args, "--zero-abort") ?? WfrCompiler.DefaultZeroPassAbort.ToString());
+double crossoverRate = double.Parse(GetArg(args, "--crossover") ?? WfrCompiler.DefaultCrossoverRate.ToString(System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
+string? parentPaths = GetArg(args, "--parents");
+ulong searchSeed = ulong.Parse(GetArg(args, "--seed") ?? WfrCompiler.DefaultSeed.ToString());
 
 string projectRoot = FindProjectRoot();
 string outDir = Path.Combine(projectRoot, "output");
@@ -429,6 +438,11 @@ if (mode == "recombine-canyon")
     Console.WriteLine($"  HTML archive viewer: {html3}\n");
 }
 
+byte[][]? LoadParents(IndexedBitmap input)
+    => parentPaths is null ? null
+       : parentPaths.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+           .Select(p => WfrCompiler.LoadParentPng(p, input)).ToArray();
+
 (ProfileTargetConfig Profile, IndexedBitmap Bmp, bool[]? LockMask, CanyonMask[]? Canyons) PrepareCompile(string what)
 {
     if (inputPath is null)
@@ -465,13 +479,43 @@ if (mode == "recombine-canyon")
     return (profile, bmp, lockMask, canyons);
 }
 
+if (mode == "searchbench")
+{
+    // A/B the search itself: same input, several master seeds, one line per (variant, seed) with the
+    // audited outcome. Machine-independent apart from the seconds column.
+    var (profile, bmp, lockMask, canyons) = PrepareCompile("searchbench");
+    int nSeeds = int.Parse(GetArg(args, "--seeds") ?? "3");
+    var biases = (GetArg(args, "--heat-biases") ?? "0,0.5").Split(',').Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+    Console.WriteLine($"=== WFR SEARCH BENCH | Profile: {profile.Name} | {iters2} candidates | seeds {nSeeds} | cap redraws {capRedraws} | zero-abort {zeroAbort} | crossover {crossoverRate} ===");
+    foreach (double hb in biases)
+    {
+        var rows = new List<(int Filled, double Best, double MeanFit, double MeanPass, long Coll)>();
+        for (int si = 0; si < nSeeds; si++)
+        {
+            ulong sd = WfrCompiler.DefaultSeed + (ulong)si * 1000003UL;
+            var r = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: hb, seed: sd, capRedraws: capRedraws, zeroPassAbort: zeroAbort, crossoverRate: crossoverRate, extraParents: LoadParents(bmp));
+            var els = new List<WfrElite>();
+            for (int y = 0; y < profile.BinsY; y++)
+                for (int x = 0; x < profile.BinsX; x++)
+                    if (r.Archive[x, y] is { } el) els.Add(el);
+            double best = els.Count > 0 ? els.Max(e => e.Eval.Fitness) : 0;
+            double meanFit = els.Count > 0 ? els.Average(e => e.Eval.Fitness) : 0;
+            double meanPass = els.Count > 0 ? els.Average(e => e.Eval.SuccessRate) : 0;
+            rows.Add((r.FilledCells, best, meanFit, meanPass, r.TotalCollapses));
+            Console.WriteLine($"  bias={hb:F2} seed#{si} filled={r.FilledCells} best={best:F2} meanFit={meanFit:F2} meanPass={meanPass * 100:F1}% collapses={r.TotalCollapses:N0} capRedrawn={r.CapRedrawn} capGaveUp={r.CapGaveUp} crossed={r.Crossed} search={r.Elapsed.TotalSeconds:F1}s");
+        }
+        Console.WriteLine($"BENCH bias={hb:F2} filled={rows.Average(r => r.Filled):F1} best={rows.Average(r => r.Best):F2} meanFit={rows.Average(r => r.MeanFit):F2} meanPass={rows.Average(r => r.MeanPass) * 100:F1}% collapses={rows.Average(r => (double)r.Coll):N0}");
+    }
+    return;
+}
+
 if (mode == "truthcheck")
 {
     var (profile, bmp, lockMask, canyons) = PrepareCompile("truthcheck");
     int truthRolls = int.Parse(GetArg(args, "--truth") ?? "500");
     Console.WriteLine($"=== WFR TRUTH CHECK | Profile: {profile.Name} ({profile.Mode}) | truth rolls: {truthRolls} ===");
     var totalSw = System.Diagnostics.Stopwatch.StartNew();
-    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true, confirmRollouts: confirmRolls, auditRollouts: auditRolls);
+    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, quiet: true, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: heatBias, seed: searchSeed, capRedraws: capRedraws, zeroPassAbort: zeroAbort, crossoverRate: crossoverRate, extraParents: LoadParents(bmp));
     double runSec = totalSw.Elapsed.TotalSeconds;
     Console.WriteLine($"  search {res.Elapsed.TotalSeconds:F1}s | whole run {runSec:F1}s | {res.TotalEvaluated} candidates | {res.TotalCollapses:N0} collapses | {res.FilledCells} elites");
     var t = TruthCheck.Run(res, truthRolls);
@@ -502,7 +546,27 @@ if (mode == "compile")
     Console.WriteLine($"=== WFR GENERAL COMPILER | Profile: {profile.Name} ({profile.Mode}) ===");
     Console.WriteLine($"  {profile.Description}");
 
-    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, confirmRollouts: confirmRolls, auditRollouts: auditRolls);
+    // ctrl+c stops the search through its cancellation token (cores free within one batch) instead
+    // of killing the process mid-batch; a second ctrl+c falls through to the default hard kill.
+    using var stopCompile = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) =>
+    {
+        if (stopCompile.IsCancellationRequested) return;
+        e.Cancel = true;
+        stopCompile.Cancel();
+        Console.Error.WriteLine("\n  stopping... (ctrl+c again to kill)");
+    };
+    WfrCompileResult res;
+    try
+    {
+        res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: heatBias, seed: searchSeed, capRedraws: capRedraws, zeroPassAbort: zeroAbort, crossoverRate: crossoverRate, extraParents: LoadParents(bmp), cancellationToken: stopCompile.Token);
+    }
+    catch (OperationCanceledException)
+    {
+        Console.WriteLine("  stopped. nothing was written.");
+        Environment.Exit(130);
+        return;
+    }
     double totalCollapses = res.TotalCollapses;
     double cps = totalCollapses / Math.Max(0.001, res.Elapsed.TotalSeconds);
 
@@ -523,7 +587,10 @@ if (mode == "compile")
     if (best is not null)
     {
         Console.WriteLine($"  Best elite: fitness={best.Eval.Fitness:F2} | pass={PassText(best.Eval)} | {profile.AxisXKey}={best.Eval.AxisX:F2} | {profile.AxisYKey}={best.Eval.AxisY:F2} | patterns={best.Eval.PatternCount} | diffs={best.Eval.PixelDiffs}px");
-        var curve = WfrCompiler.SizeCurve(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex, profile);
+        // a ctrl+c during the size curve just skips it; the search result still gets saved below
+        SizePoint[] curve;
+        try { curve = WfrCompiler.SizeCurve(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex, profile, cancellationToken: stopCompile.Token); }
+        catch (OperationCanceledException) { curve = []; Console.WriteLine("  Size curve: skipped (stopped)"); }
         if (curve.Length > 0)
             Console.WriteLine("  Size curve: " + string.Join(" | ", curve.Select(p => $"{p.Width}x{p.Height} {PassStats.Format(p.Pass)}{(p.Clamped ? " (clamped)" : "")}")));
         string solvedPng = Path.Combine(bmpOutDir, "solved_best.png");
@@ -540,7 +607,7 @@ if (mode == "compile")
                 res.Original.Palette.Length, res.Original.BackgroundColorIndex,
                 periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false, patternSize: profile.PatternSize);
 
-            var origPatternSet = WfrCompiler.Collect3x3Codes(res.Original.Pixels, res.Original.Width, res.Original.Height, profile.Symmetry, profile.PeriodicInput);
+            var origPatternSet = WfrCompiler.CollectPatternCodes(res.Original.Pixels, res.Original.Width, res.Original.Height, profile.Symmetry, profile.PeriodicInput, profile.PatternSize);
 
             // Generate a clean full-size Before collapse from the Original sample
             byte[] beforePixels = res.OriginalEval.SamplePixels.Length > 0
@@ -561,9 +628,9 @@ if (mode == "compile")
                 }
             }
 
-            // Compute mask of which cells in the After collapse use a 3x3 pattern invented by WFR's edits
+            // Compute mask of which cells in the After collapse use an N x N pattern invented by WFR's edits
             byte[] afterPixels = best.Eval.SamplePixels[0];
-            var newPatMask = WfrCompiler.ComputeNovelPatternMask(afterPixels, best.Eval.SampleWidth, best.Eval.SampleHeight, origPatternSet, profile.PeriodicOutput);
+            var newPatMask = WfrCompiler.ComputeNovelPatternMask(afterPixels, best.Eval.SampleWidth, best.Eval.SampleHeight, origPatternSet, profile.PeriodicOutput, profile.PatternSize);
 
             var pOrig = RenderIndexedCanvas(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, 18, null, null, res.LockMask, res.Original.BackgroundColorIndex);
             var pBefore = RenderIndexedCanvas(beforePixels, best.Eval.SampleWidth, best.Eval.SampleHeight, res.Original.Palette, 10, null, null, null, res.Original.BackgroundColorIndex);

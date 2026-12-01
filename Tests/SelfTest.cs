@@ -182,6 +182,69 @@ public static class SelfTest
             Check(PassStats.Format(PassStats.Wilson(98, 100)) == "98% (93–99%, n=100)", "98/100 -> " + PassStats.Format(PassStats.Wilson(98, 100)));
             Check(PassStats.Format(PassStats.Wilson(0, 100))  == "0% (0–4%, n=100)",   "0/100 -> " + PassStats.Format(PassStats.Wilson(0, 100)));
         }),
+        ("crossover_takes_only_parent_edits", () =>
+        {
+            int w = 12, h = 10;
+            var orig = new byte[w * h];
+            var a = (byte[])orig.Clone(); var b = (byte[])orig.Clone();
+            a[2 * w + 2] = 1; a[2 * w + 3] = 1;        // clump in the top left
+            b[7 * w + 9] = 2; b[8 * w + 9] = 2;        // clump in the bottom right
+            b[2 * w + 2] = 3;                          // overlaps a's clump
+            var rng = new FastRng(5);
+            bool sawBoth = false;
+            for (int t = 0; t < 200; t++)
+            {
+                var c = WfrCompiler.Crossover(a, b, orig, null, w, h, null, ref rng);
+                int edits = 0;
+                for (int i = 0; i < c.Length; i++)
+                {
+                    if (c[i] == orig[i]) continue;
+                    edits++;
+                    Check(c[i] == a[i] || c[i] == b[i], $"pixel {i} came from neither parent");
+                }
+                Check(edits > 0, "a crossover child always keeps at least one clump");
+                if (c[7 * w + 9] == 2 && c[2 * w + 3] == 1) sawBoth = true;
+            }
+            Check(sawBoth, "clumps from both parents can meet in one child");
+        }),
+        ("crossover_respects_lock_and_cap", () =>
+        {
+            int w = 10, h = 10;
+            var orig = new byte[w * h];
+            var a = new byte[w * h]; var b = new byte[w * h];
+            for (int i = 0; i < a.Length; i++) { a[i] = 1; b[i] = 2; }
+            var lockMask = new bool[w * h];
+            for (int i = 0; i < w; i++) lockMask[i] = true;
+            var rng = new FastRng(9);
+            for (int t = 0; t < 50; t++)
+            {
+                var c = WfrCompiler.Crossover(a, b, orig, lockMask, w, h, 7, ref rng);
+                for (int i = 0; i < w; i++) Check(c[i] == 0, "locked row stays original");
+                Check(c.Count(v => v != 0) <= 7, "max diffs holds");
+            }
+        }),
+        ("extra_parent_joins_crossover", () =>
+        {
+            var bmp = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "inputs", "road_web_2color.png"), autoCropBorder: false);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null);
+            var hand = (byte[])bmp.Pixels.Clone();
+            for (int x = 3; x < 7; x++) hand[5 * bmp.Width + x] = (byte)(1 - hand[5 * bmp.Width + x]);
+            var r = WfrCompiler.Run(bmp, profile, iterations: 320, rolloutsPerCandidate: 2, quiet: true, confirmRollouts: 0, auditRollouts: 0,
+                crossoverRate: 1.0, extraParents: [hand]);
+            Check(r.Crossed > 0, $"crossover ran with a hand-edited parent ({r.Crossed})");
+            Check(r.Original.Width == bmp.Width && r.Original.Height == bmp.Height, "an extra parent turns auto-crop off");
+            Check(Throws<ArgumentException>(() => WfrCompiler.Run(bmp, profile, iterations: 8, quiet: true, confirmRollouts: 0, auditRollouts: 0, extraParents: [new byte[3]])),
+                "a parent of the wrong size is refused");
+        }),
+        ("zero_pass_abort_stops_early", () =>
+        {
+            // The noisy archipelago fails most rolls; with abort after 2, no all-fail eval spends more than 2.
+            var bmp = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "Tests", "fixtures", "archipelago_noisy.png"), autoCropBorder: false);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("clusters", 9, 45, null, null, null);
+            var full = WfrCompiler.Run(bmp, profile, iterations: 48, rolloutsPerCandidate: 10, quiet: true, confirmRollouts: 0, auditRollouts: 0, zeroPassAbort: 0);
+            var cut = WfrCompiler.Run(bmp, profile, iterations: 48, rolloutsPerCandidate: 10, quiet: true, confirmRollouts: 0, auditRollouts: 0, zeroPassAbort: 2);
+            Check(cut.TotalCollapses < full.TotalCollapses, $"abort saves rolls ({cut.TotalCollapses} vs {full.TotalCollapses})");
+        }),
         ("golden_network_192", () =>
         {
             var r = RunNetwork192();
@@ -553,6 +616,50 @@ public static class SelfTest
             Check(!flat[0] && !flat[w - 1] && !flat[(h - 1) * w + (w - 1)], "non-periodic skips the border");
             Check(wrap[0] && wrap[w - 1] && wrap[(h - 1) * w] && wrap[(h - 1) * w + (w - 1)], "periodic checks border cells through the wrap");
             Check(flat[1 * w + 1] && wrap[1 * w + 1], "interior agrees");
+        }),
+        ("novel_mask_follows_n", () =>
+        {
+            // One odd pixel inside a blank 9x8: every N x N window holding it is new, so N*N anchor cells
+            // light up, all within N-1 of it. N=3 must be exactly the old 3x3 check.
+            const int w = 9, h = 8, px0 = 4, py0 = 3;
+            var blank = new byte[w * h];
+            var px = new byte[w * h];
+            px[py0 * w + px0] = 1;
+            foreach (int n in new[] { 2, 3, 4 })
+            {
+                var codes = WfrCompiler.CollectPatternCodes(blank, w, h, 1, periodicInput: true, patternSize: n);
+                Check(codes.Count == 1, $"n={n}: blank sample has one pattern, got {codes.Count}");
+                var mask = WfrCompiler.ComputeNovelPatternMask(px, w, h, codes, periodic: false, patternSize: n);
+                int lit = mask.Count(v => v);
+                Check(lit == n * n, $"n={n}: {n * n} windows hold the pixel, {lit} lit");
+                int a = PatternWindow.Anchor(n);
+                for (int i = 0; i < mask.Length; i++)
+                    if (mask[i])
+                    {
+                        int dx = i % w - px0, dy = i / w - py0;
+                        Check(dx >= a - n + 1 && dx <= a && dy >= a - n + 1 && dy <= a, $"n={n}: lit cell ({i % w},{i / w}) is an anchor of a window holding the pixel");
+                    }
+                // a sample that already has the odd pixel adds nothing new
+                var own = WfrCompiler.CollectPatternCodes(px, w, h, 1, periodicInput: true, patternSize: n);
+                Check(!WfrCompiler.ComputeNovelPatternMask(px, w, h, own, periodic: true, patternSize: n).Any(v => v), $"n={n}: a map's own patterns are never new");
+            }
+            var old = WfrCompiler.ComputeNovelPatternMask(px, w, h, WfrCompiler.Collect3x3Codes(blank, w, h, 1), periodic: false);
+            var viaN = WfrCompiler.ComputeNovelPatternMask(px, w, h, WfrCompiler.CollectPatternCodes(blank, w, h, 1, true, 3), periodic: false, patternSize: 3);
+            Check(old.AsSpan().SequenceEqual(viaN), "n=3 matches the old 3x3 check");
+        }),
+        ("preban_end_to_end_compile", () =>
+        {
+            // Full compile with periodic input off on a sample that has statically dead patterns. Without
+            // the tick-0 pre-ban these samples pass ~0% (#26); with it the original should pass most rolls.
+            var b = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "inputs", "sideview_platformer.png"), autoCropBorder: false);
+            var rep = StaticDeadPatterns.Analyze(b.Pixels, b.Width, b.Height, 1, false);
+            Check(rep.Summary.DeadPatterns > 0, $"fixture has dead patterns non-periodic ({rep.Summary.DeadPatterns})");
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("repair", 9, 45, null, null, null) with { PeriodicInput = false, Symmetry = 1 };
+            var r = WfrCompiler.Run(b, profile, iterations: 48, rolloutsPerCandidate: 8, quiet: true, confirmRollouts: 0, auditRollouts: 40);
+            var o = r.OriginalEval;
+            Check(o.Rolls == 40, $"original audited over 40 rolls ({o.Rolls})");
+            Check(o.Passes >= 28, $"original passes most rolls with pre-ban, got {o.Passes}/{o.Rolls}");
+            Check(r.FilledCells > 0, "search found elites");
         }),
 
         // ---- #12 report rows -------------------------------------------------------------
