@@ -500,8 +500,8 @@ public static class WfrWebServer
                 int[]? novel = null;
                 if (ok && nextMap is not null && req.OriginalSamplePixels is { Length: > 0 } op && op.Length == samplePx.Length)
                 {
-                    var origCodes = WfrCompiler.Collect3x3Codes(op.Select(v => (byte)v).ToArray(), req.Width, req.Height, req.Symmetry, req.PeriodicInput);
-                    novel = WfrCompiler.ComputeNovelPatternMask(nextMap, mw, mh, origCodes, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray();
+                    var origCodes = WfrCompiler.CollectPatternCodes(op.Select(v => (byte)v).ToArray(), req.Width, req.Height, req.Symmetry, req.PeriodicInput, req.PatternSize);
+                    novel = WfrCompiler.ComputeNovelPatternMask(nextMap, mw, mh, origCodes, req.PeriodicOutput, req.PatternSize).Select(b => b ? 1 : 0).ToArray();
                 }
 
                 WriteJson(ctx.Response, 200, new
@@ -540,8 +540,8 @@ public static class WfrWebServer
                 HashSet<ulong>? origCodes = null;
                 if (req.OriginalPixels is { Length: > 0 } op && op.Length == pixels.Length)
                 {
-                    origCodes = WfrCompiler.Collect3x3Codes(
-                        op.Select(v => (byte)v).ToArray(), req.Width, req.Height, req.Symmetry, req.PeriodicInput);
+                    origCodes = WfrCompiler.CollectPatternCodes(
+                        op.Select(v => (byte)v).ToArray(), req.Width, req.Height, req.Symmetry, req.PeriodicInput, req.PatternSize);
                 }
 
                 CanyonMask[]? canyons = null;
@@ -591,7 +591,7 @@ public static class WfrWebServer
                         {
                             passed++;
                             int[]? novel = origCodes is not null
-                                ? WfrCompiler.ComputeNovelPatternMask(sym, gw, gh, origCodes, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray()
+                                ? WfrCompiler.ComputeNovelPatternMask(sym, gw, gh, origCodes, req.PeriodicOutput, req.PatternSize).Select(b => b ? 1 : 0).ToArray()
                                 : null;
                             samples.Add(new { ok = true, kind = "indexed", label = $"Roll #{i + 1}", w = gw, h = gh, pixels = sym.Select(b => (int)b).ToArray(), novel });
                         }
@@ -673,7 +673,7 @@ public static class WfrWebServer
 
                         var res = RunCompile(req, defaultHostpool, auditRollouts: 0, job.Token, onProgress: snap =>
                         {
-                            origCodesCache ??= WfrCompiler.Collect3x3Codes(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Symmetry, req.PeriodicInput);
+                            origCodesCache ??= WfrCompiler.CollectPatternCodes(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Symmetry, req.PeriodicInput, req.PatternSize);
                             liveRoles ??= ColorRoles.Resolve(isCanyonReq || req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
                                 snap.OriginalBitmap, snap.Bw, snap.Bh, req.Palette.Length, (byte)req.BgColor);
 
@@ -683,7 +683,7 @@ public static class WfrWebServer
                                 if (isCanyonReq && previewMask is not null && px.Length == previewMask.Width * previewMask.Height)
                                     return new { kind = "canyon", w = previewMask.Width, h = previewMask.Height, rows = CanyonRows.Build(px, previewMask, liveRoles.Value) };
                                 int[]? novel = withNovel
-                                    ? WfrCompiler.ComputeNovelPatternMask(px, snap.SampleW, snap.SampleH, origCodesCache, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray()
+                                    ? WfrCompiler.ComputeNovelPatternMask(px, snap.SampleW, snap.SampleH, origCodesCache, req.PeriodicOutput, req.PatternSize).Select(b => b ? 1 : 0).ToArray()
                                     : null;
                                 return new { kind = "indexed", w = snap.SampleW, h = snap.SampleH, pixels = px.Select(b => (int)b).ToArray(), novel };
                             }
@@ -935,9 +935,9 @@ public static class WfrWebServer
     private static object BuildCompilePayload(WfrCompileResult res)
     {
         var profile = res.Profile;
-        var origCodes = WfrCompiler.Collect3x3Codes(
+        var origCodes = WfrCompiler.CollectPatternCodes(
             res.Original.Pixels, res.Original.Width, res.Original.Height,
-            profile.Symmetry, profile.PeriodicInput);
+            profile.Symmetry, profile.PeriodicInput, profile.PatternSize);
 
         bool isCanyon = profile.Mode == "canyon" && res.Canyons is { Length: > 0 };
         var roles = res.Context?.Roles ?? ColorRoles.Resolve(profile, res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex);
@@ -988,7 +988,7 @@ public static class WfrWebServer
                     }
                     else
                     {
-                        var novel = WfrCompiler.ComputeNovelPatternMask(ev.SamplePixels[s], ev.SampleWidth, ev.SampleHeight, origCodes, profile.PeriodicOutput);
+                        var novel = WfrCompiler.ComputeNovelPatternMask(ev.SamplePixels[s], ev.SampleWidth, ev.SampleHeight, origCodes, profile.PeriodicOutput, profile.PatternSize);
                         samples.Add(new
                         {
                             kind = "indexed",
@@ -1948,7 +1948,8 @@ let selCell = null;
 function displayPalette(pal) {
   // Theme-match pure 3-color grayscale dungeon bitmaps to Abyssal / Cyan / Sea-Ivory for preview clarity
   // (1:1 PNG downloads always export the exact original RGB palette!)
-  if (pal && pal.length === 3 && pal.every(c => Math.abs(c[0] - c[1]) <= 4 && Math.abs(c[1] - c[2]) <= 4)) {
+  // Transparent entries are stored as 0,0,0, so they'd pass as gray: only all-opaque palettes count.
+  if (pal && pal.length === 3 && pal.every(c => !(c.length > 3 && c[3] < 128) && Math.abs(c[0] - c[1]) <= 4 && Math.abs(c[1] - c[2]) <= 4)) {
     return [[3, 12, 20], [14, 88, 112], [234, 225, 202]];
   }
   return pal;
