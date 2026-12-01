@@ -89,11 +89,11 @@ public readonly record struct ColorRoles(byte Bg, int Floor = -1, int Wall = -1)
 
     /// <summary>
     /// Roles for a run: explicit <c>FloorColor</c>/<c>WallColor</c> win, then the picture's shape.
-    /// A profile that asks for wall-rim scoring (<c>WallRim</c>, a <c>FloorColor</c>, or canyon carving)
+    /// A profile that asks for wall-rim scoring (<c>WallRim</c> or a <c>FloorColor</c>)
     /// always gets a floor; any other profile gets the background alone.
     /// </summary>
     public static ColorRoles Resolve(ProfileTargetConfig profile, byte[] px, int w, int h, int colorCount, byte bg)
-        => Resolve(profile.WallRim || profile.Mode == "canyon", profile.FloorColor, profile.WallColor, px, w, h, colorCount, bg);
+        => Resolve(profile.WallRim, profile.FloorColor, profile.WallColor, px, w, h, colorCount, bg);
 
     public static ColorRoles Resolve(bool wantWallRim, int floorOverride, int wallOverride, byte[] px, int w, int h, int colorCount, byte bg)
     {

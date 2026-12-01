@@ -6,9 +6,8 @@ namespace WfrQud.Export;
 
 /// <summary>
 /// Universal K-color interactive HTML archive viewer for WfrCompiler.
-/// Works for ANY scoring profile (repair | clusters | network | warren | custom.json),
-/// renders bitmaps & previews in the input PNG's exact RGB palette (or Qud canyon terrain
-/// for warren mode), and downloads exact 1:1 solved PNGs directly from the browser.
+/// Works for ANY scoring profile (repair | clusters | network | dungeon | custom.json),
+/// renders bitmaps & previews in the input PNG's exact RGB palette, and downloads exact 1:1 solved PNGs directly from the browser.
 /// </summary>
 public static class WfrHtmlViewer
 {
@@ -17,8 +16,6 @@ public static class WfrHtmlViewer
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
 
         var paletteRgb = PngRenderer.PaletteToJson(res.Original.Palette);
-        bool isCanyon = res.Profile.Mode == "canyon" && res.Canyons is { Length: > 0 };
-        var roles = res.Context?.Roles ?? ColorRoles.Resolve(res.Profile, res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex);
 
         var cells = new List<object>();
         for (int by = 0; by < res.Profile.BinsY; by++)
@@ -32,29 +29,14 @@ public static class WfrHtmlViewer
                 var samples = new List<object>();
                 for (int s = 0; s < ev.SamplePixels.Length; s++)
                 {
-                    if (isCanyon && s < res.Canyons!.Length)
+                    samples.Add(new
                     {
-                        var mask = res.Canyons[s];
-                        samples.Add(new
-                        {
-                            kind = "canyon",
-                            label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : mask.Name,
-                            w = mask.Width,
-                            h = mask.Height,
-                            rows = CanyonRows.Build(ev.SamplePixels[s], mask, roles)
-                        });
-                    }
-                    else
-                    {
-                        samples.Add(new
-                        {
-                            kind = "indexed",
-                            label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : $"Sample #{s + 1}",
-                            w = ev.SampleWidth,
-                            h = ev.SampleHeight,
-                            pixels = ev.SamplePixels[s].Select(b => (int)b).ToArray()
-                        });
-                    }
+                        kind = "indexed",
+                        label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : $"Sample #{s + 1}",
+                        w = ev.SampleWidth,
+                        h = ev.SampleHeight,
+                        pixels = ev.SamplePixels[s].Select(b => (int)b).ToArray()
+                    });
                 }
 
                 cells.Add(new
@@ -287,32 +269,14 @@ function drawBitmap(canvas, arr, diffAgainst) {
 }
 
 function drawSample(canvas, s) {
-  if (s.kind === 'canyon') {
-    const tw = 8, th = 12;
-    canvas.width = s.w * tw; canvas.height = s.h * th;
-    canvas.style.width = '100%'; canvas.style.height = 'auto';
-    const ctx = canvas.getContext('2d');
-    for (let y = 0; y < s.h; y++) {
-      const r = s.rows[y];
-      for (let x = 0; x < s.w; x++) {
-        const ch = r[x], px = x * tw, py = y * th;
-        if (ch === '#' || ch === 'X') { ctx.fillStyle = '#5e4332'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#3d2a1f'; ctx.fillRect(px+1, py+2, tw-2, th-3); }
-        else if (ch === '.') { ctx.fillStyle = '#155352'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#b1c9c3'; ctx.fillRect(px+3, py+5, 2, 2); }
-        else if (ch === '~') { ctx.fillStyle = '#0048bd'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#0096ff'; ctx.fillRect(px+1, py+5, tw-2, 2); }
-        else if (ch === 'T') { ctx.fillStyle = '#0f3b3a'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#00c420'; ctx.fillRect(px+1, py+2, tw-2, th-5); }
-        else { ctx.fillStyle = '#0f3b3a'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#98875f'; ctx.fillRect(px+3, py+6, 1, 1); }
-      }
-    }
-  } else {
-    const px = s.w > 50 ? 10 : 12;
-    canvas.width = s.w * px; canvas.height = s.h * px;
-    canvas.style.width = '100%'; canvas.style.height = 'auto';
-    const ctx = canvas.getContext('2d');
-    for (let y = 0; y < s.h; y++) {
-      for (let x = 0; x < s.w; x++) {
-        ctx.fillStyle = rgbStr(s.pixels[y * s.w + x]);
-        ctx.fillRect(x * px, y * px, px, px);
-      }
+  const px = s.w > 50 ? 10 : 12;
+  canvas.width = s.w * px; canvas.height = s.h * px;
+  canvas.style.width = '100%'; canvas.style.height = 'auto';
+  const ctx = canvas.getContext('2d');
+  for (let y = 0; y < s.h; y++) {
+    for (let x = 0; x < s.w; x++) {
+      ctx.fillStyle = rgbStr(s.pixels[y * s.w + x]);
+      ctx.fillRect(x * px, y * px, px, px);
     }
   }
 }

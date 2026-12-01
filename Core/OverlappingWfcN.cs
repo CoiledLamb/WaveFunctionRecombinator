@@ -256,10 +256,6 @@ public sealed partial class OverlappingModel3x3
             offsets, idsList.ToArray(), compatTemplate, solidCompat)
         { PatternSize = nSize, PatternCodes = idToCode.ToArray() };
     }
-
-    // Backwards-compatible overload for 3-color D4 warren callers
-    public static OverlappingModel3x3? Compile(byte[] bitmap, int width, int height, bool periodicInput, bool symmetryD4)
-        => Compile(bitmap, width, height, colorCount: 3, bgColor: 0, periodicInput: periodicInput, symmetry: symmetryD4 ? 8 : 1, requireSolidBg: true);
 }
 
 public sealed class OverlappingWorkspace
@@ -277,7 +273,6 @@ public sealed class OverlappingWorkspace
     public int[] BanCellStack = [];
     public int[] BanPatStack = [];
     public byte[] OutputSymbols = [];
-    public ulong[] ScratchPinMask = new ulong[16];
     public WfcWorkspace EvalWs = new();
 
     /// <summary>When set, failed rollouts on this workspace record where and why they contradicted.</summary>
@@ -343,15 +338,12 @@ public sealed class OverlappingWorkspace
             BanCellStack = new int[needStack];
             BanPatStack = new int[needStack];
         }
-
-        if (ScratchPinMask.Length < words)
-            ScratchPinMask = new ulong[words];
     }
 }
 
 /// <summary>
 /// Ultra-fast AC-4 supporter-count solver for N=3 Overlapping WFC.
-/// Supports both masked/pinned boundary carving (SolveInCanyon) and unconstrained open maps (SolveOpen).
+/// Solves open maps (SolveOpen), with optional border pins and partial-patch resampling.
 /// </summary>
 public static class OverlappingWfcSolver
 {
@@ -376,7 +368,7 @@ public static class OverlappingWfcSolver
         var a2g = ws.ActiveToGrid;
         for (int i = 0; i < gridN; i++) { g2a[i] = i; a2g[i] = i; }
 
-        return RunAc4Core(model, gridN, gridN, width, height, maskCells: null, periodic, border.WithGroundFallback(groundColor), ref rng, ws, out symbols, copyOutput);
+        return RunAc4Core(model, gridN, gridN, width, height, periodic, border.WithGroundFallback(groundColor), ref rng, ws, out symbols, copyOutput);
     }
 
     /// <summary>
@@ -408,7 +400,7 @@ public static class OverlappingWfcSolver
         rgbFrames = new List<byte[]>(maxFrames + 2);
         int stride = Math.Max(1, gridN / Math.Max(8, maxFrames));
         return RunAc4Core(
-            model, gridN, gridN, width, height, maskCells: null, periodic, border.WithGroundFallback(groundColor),
+            model, gridN, gridN, width, height, periodic, border.WithGroundFallback(groundColor),
             ref rng, ws, out symbols, copyOutput: true,
             pinnedSymbols: null, pinFlags: null,
             traceRgbFrames: rgbFrames, tracePalette: palette, traceStride: stride);
@@ -454,65 +446,9 @@ public static class OverlappingWfcSolver
         }
 
         return RunAc4Core(
-            model, gridN, gridN, width, height, maskCells: null, periodic, border.WithGroundFallback(groundColor),
+            model, gridN, gridN, width, height, periodic, border.WithGroundFallback(groundColor),
             ref rng, ws, out nextSymbols, copyOutput: true,
             pinnedSymbols: currentSymbols, pinFlags: pinFlags);
-    }
-
-    public static bool SolveInCanyon(
-        OverlappingModel3x3 model,
-        CanyonMask mask,
-        ref FastRng rng,
-        OverlappingWorkspace ws,
-        out byte[] symbols,
-        bool copyOutput = false)
-    {
-        int w = mask.Width;
-        int h = mask.Height;
-        int gridN = w * h;
-        var maskCells = mask.Cells;
-
-        ws.EnsureCapacity(gridN, gridN, 1, model.Words);
-        var g2a = ws.GridToActive;
-        var a2g = ws.ActiveToGrid;
-        Array.Fill(g2a, -1, 0, gridN);
-
-        int activeN = 0;
-        for (int y = 0; y < h; y++)
-        {
-            int row = y * w;
-            for (int x = 0; x < w; x++)
-            {
-                int i = row + x;
-                var mc = maskCells[i];
-                bool isActive = mc == MaskCell.Carvable;
-                if (!isActive && mc == MaskCell.Shell)
-                {
-                    if ((x > 0 && maskCells[i - 1] == MaskCell.Carvable) ||
-                        (x + 1 < w && maskCells[i + 1] == MaskCell.Carvable) ||
-                        (y > 0 && maskCells[i - w] == MaskCell.Carvable) ||
-                        (y + 1 < h && maskCells[i + w] == MaskCell.Carvable))
-                    {
-                        isActive = true;
-                    }
-                }
-                if (isActive)
-                {
-                    g2a[i] = activeN;
-                    a2g[activeN] = i;
-                    activeN++;
-                }
-            }
-        }
-
-        if (activeN == 0)
-        {
-            symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
-            Array.Fill(symbols, model.BackgroundColor, 0, gridN);
-            return true;
-        }
-
-        return RunAc4Core(model, gridN, activeN, w, h, maskCells, periodic: false, border: default, ref rng, ws, out symbols, copyOutput);
     }
 
     private static bool RunAc4Core(
@@ -521,7 +457,6 @@ public static class OverlappingWfcSolver
         int activeN,
         int w,
         int h,
-        MaskCell[]? maskCells,
         bool periodic,
         BorderPins border,
         ref FastRng rng,
@@ -549,7 +484,6 @@ public static class OverlappingWfcSolver
         var banPat = ws.BanPatStack;
         var g2a = ws.GridToActive;
         var a2g = ws.ActiveToGrid;
-        var pinMask = ws.ScratchPinMask;
 
         ulong lastWordMask = (pCount & 63) == 0 ? ulong.MaxValue : ((1UL << (pCount & 63)) - 1UL);
         int cellCompatBytes = pCount * 4 * sizeof(short);
@@ -572,68 +506,10 @@ public static class OverlappingWfcSolver
         int stackTop = 0;
 
         // Tick-0 border pins (closed frame, sky row, ground row) for open maps
-        if (maskCells is null && !border.IsEmpty && !PinBorder(model, ws, border, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h))
+        if (!border.IsEmpty && !PinBorder(model, ws, border, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, g2a, a2g, w, h))
         {
             symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
             return false;
-        }
-
-        // Tick-0 boundary pinning when running inside a mask (e.g. Qud canyon cliff shell)
-        if (maskCells is not null)
-        {
-            for (int ai = 0; ai < activeN; ai++)
-            {
-                int gi = a2g[ai];
-                bool isShell = maskCells[gi] == MaskCell.Shell;
-                int gx = gi % w;
-                int gy = gi / w;
-
-                bool needsPin = isShell;
-                for (int wd = 0; wd < words - 1; wd++) pinMask[wd] = ulong.MaxValue;
-                pinMask[words - 1] = lastWordMask;
-
-                if (isShell)
-                {
-                    for (int wd = 0; wd < words; wd++)
-                        pinMask[wd] &= model.BgCenterMask[wd];
-                }
-
-                for (int d = 0; d < 4; d++)
-                {
-                    int nx = gx + Dir.Dx[d];
-                    int ny = gy + Dir.Dy[d];
-                    if ((uint)nx >= (uint)w || (uint)ny >= (uint)h) continue;
-                    int nGi = ny * w + nx;
-                    if (g2a[nGi] < 0)
-                    {
-                        needsPin = true;
-                        int scOff = d * words;
-                        for (int wd = 0; wd < words; wd++)
-                            pinMask[wd] &= model.SolidBgCompat[scOff + wd];
-                    }
-                }
-
-                if (needsPin)
-                {
-                    int aOff = ai * words;
-                    for (int wd = 0; wd < words; wd++)
-                    {
-                        ulong toBan = alive[aOff + wd] & ~pinMask[wd];
-                        int baseId = wd << 6;
-                        while (toBan != 0)
-                        {
-                            int p = baseId + BitOperations.TrailingZeroCount(toBan);
-                            toBan &= toBan - 1;
-                            if (!Ban(model, alive, pops, sumW, sumWLW, entDirty, banCell, banPat, ref stackTop, ai, p))
-                            {
-                                LogTickZero(ws, model, a2g, w, h, ai, p, ContradictionCause.Pin);
-                                symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
-                                return false;
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         // Tick-0 explicit symbol pinning for Living Morph / partial-patch resampling

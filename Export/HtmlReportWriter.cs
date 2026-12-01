@@ -17,8 +17,7 @@ public static class HtmlReportWriter
         string subtitle,
         Tileset tileset,
         MapElitesArchive archive,
-        SymbolGrid? subject = null,
-        CanyonMask[]? canyons = null)
+        SymbolGrid? subject = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
 
@@ -105,14 +104,6 @@ public static class HtmlReportWriter
                     .Select(y => new string(subject.Cells, y * subject.Width, subject.Width))
                     .ToArray()
             },
-            canyonShells = canyons?.Take(3).Select(c => new
-            {
-                name = c.Name,
-                w = c.Width,
-                h = c.Height,
-                cells = c.Cells.Select(m => (int)m).ToArray(),
-                orig = new string(c.OriginalChars)
-            }).ToArray(),
             hotspots = topHotspots,
             cells = cellsPayload
         };
@@ -418,19 +409,6 @@ function renderExtraCard() {
   }
   box.innerHTML = html;
 
-  const legend = document.getElementById('legend');
-  if (DATA.canyonShells) {
-    legend.innerHTML = `
-      <span><i class="swatch" style="background:#1c252e;border:1px solid #354454"></i>Canyon Floor (m/,)</span>
-      <span><i class="swatch" style="background:#1e568a"></i>Water (~)</span>
-      <span><i class="swatch" style="background:#2d6a4f"></i>Tree (T)</span>
-      <span><i class="swatch" style="background:#56493d"></i>Unbreachable Shell</span>
-      <span><i class="swatch" style="background:#332e2a"></i>Solid Rock</span>
-      <span><i class="swatch" style="background:#4ecdc4"></i>Hallway</span>
-      <span><i class="swatch" style="background:#e9c46a"></i>Room (In Size Range)</span>
-      <span><i class="swatch" style="background:#e76f51"></i>Room (Out of Range)</span>
-    `;
-  }
 }
 
 function renderInspector() {
@@ -475,8 +453,6 @@ function renderInspector() {
       canvas.width = s.w * scale;
       canvas.height = s.h * scale;
       const ctx = canvas.getContext('2d');
-      const shellMask = DATA.canyonShells && DATA.canyonShells[idx] ? DATA.canyonShells[idx].cells : null;
-      const origChars = DATA.canyonShells && DATA.canyonShells[idx] ? DATA.canyonShells[idx].orig : null;
 
       for (let y = 0; y < s.h; y++) {
         for (let x = 0; x < s.w; x++) {
@@ -484,17 +460,6 @@ function renderInspector() {
           const tile = DATA.tiles[s.grid[i]];
           let col = tile ? tile.color : '#ff00ff';
 
-          if (shellMask) {
-            if (shellMask[i] === 1) {
-              col = (origChars && origChars[i] === 'X') ? '#8d7b68' : '#56493d';
-            } else if (shellMask[i] === 2 && origChars) {
-              const oc = origChars[i];
-              if (oc === '~') col = '#1e568a';
-              else if (oc === 'T') col = '#2d6a4f';
-              else if (oc === 'm') col = '#1c252e';
-              else col = '#141b22';
-            }
-          }
           if (viewMode === 'rooms' && s.tags) {
             const tag = s.tags[i];
             if (tag === 1) col = '#4ecdc4';

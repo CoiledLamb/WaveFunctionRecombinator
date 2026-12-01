@@ -5,7 +5,7 @@ public enum ContradictionCause : byte
 {
     /// <summary>A neighbor lost patterns and this cell's last option lost its support (AC-4 propagation).</summary>
     Propagation,
-    /// <summary>Tick-0 pinning (ground row, canyon shell, Living Morph pins) banned everything here.</summary>
+    /// <summary>Tick-0 pinning (border pins, Living Morph pins) banned everything here.</summary>
     Pin,
     /// <summary>Tick-0 statically dead pattern pre-ban (<see cref="OverlappingWorkspace.PreBanDeadPatterns"/>) banned everything here.</summary>
     PreBan,
