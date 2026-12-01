@@ -97,17 +97,33 @@ public static class RoomSlicerTests
         ("slice_streams_every_decision", () =>
         {
             var (px, w, h) = Art(Dungeon);
-            int scanned = 0, kept = 0, skipped = 0;
+            int scanned = 0, kept = 0, skipped = 0, checking = 0;
             var res = RoomSlicer.Slice(px, w, h, 3, 0, Quick, ev =>
             {
                 switch (ev)
                 {
                     case RoomSliceEvent.Scanned: scanned++; break;
+                    case RoomSliceEvent.Checking: checking++; break;
                     case RoomSliceEvent.Kept: kept++; break;
                     case RoomSliceEvent.Skipped: skipped++; break;
                 }
             });
-            Check(scanned == 1 && kept == res.Rooms.Length && skipped == res.Rejected.Length, $"events {scanned}/{kept}/{skipped}");
+            Check(scanned == 1 && kept == res.Rooms.Length && skipped == res.Rejected.Length && checking == kept + skipped, $"events {scanned}/{checking}/{kept}/{skipped}");
+        }),
+        ("slice_reserved_and_hand_picked", () =>
+        {
+            var (px, w, h) = Art(Dungeon);
+            var mine = new RoomRect(0, 0, 10, 9);
+            var res = RoomSlicer.Slice(px, w, h, 3, 0, Quick with { Reserved = [mine] });
+            Check(res.Rooms.All(r => !r.Rect.Overlaps(mine)), "a sliced room overlaps the hand-picked one");
+            // Checking a room the slicer kept agrees with the slicer.
+            var auto = RoomSlicer.Slice(px, w, h, 3, 0, Quick).Rooms[0];
+            var good = RoomSlicer.Check(px, w, h, 3, 0, auto.Rect, Quick);
+            Check(good.Passes && good.DeadCells.Length == 0 && good.Room.Pass == auto.Pass, $"kept room {auto.Rect} fails a hand check");
+            // A box cut through a corridor has dead patterns: kept by hand, but not passing, with its dead cells.
+            var bad = RoomSlicer.Check(px, w, h, 3, 0, mine, Quick);
+            Check(!bad.Passes && bad.DeadCells.Length > 0, $"cut box {mine} should not pass");
+            Check(bad.DeadCells.All(i => mine.X <= i % w && i % w < mine.X + mine.W && mine.Y <= i / w && i / w < mine.Y + mine.H), "dead cells outside the box");
         }),
         ("slice_nothing_to_find", () =>
         {

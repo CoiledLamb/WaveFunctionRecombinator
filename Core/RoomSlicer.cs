@@ -32,12 +32,17 @@ public sealed record RoomSliceOptions
     public bool PeriodicOutput { get; init; }
     public BorderPins Border { get; init; }
     public ulong Seed { get; init; } = 0x5_11CE_0000UL;
+    /// <summary>Rectangles already taken (rooms picked by hand): candidates overlapping them are skipped.</summary>
+    public RoomRect[] Reserved { get; init; } = [];
     /// <summary>Thread cap (-1 = all cores). Changes speed only, never the result.</summary>
     public int MaxThreads { get; init; } = -1;
 }
 
 /// <summary>A room the slicer kept: its rectangle, pixels (row-major, W x H) and measured pass range.</summary>
 public sealed record SlicedRoom(RoomRect Rect, int Patterns, PassRange Pass, byte[] Pixels);
+
+/// <summary>Result of <see cref="RoomSlicer.Check"/>: the room, whether it clears the bar, and its dead cells (input indices).</summary>
+public sealed record RoomCheck(SlicedRoom Room, bool Passes, int[] DeadCells);
 
 /// <summary>A shortlisted room that failed its rolls (kept so a UI can show why it was skipped).</summary>
 public sealed record RejectedRoom(RoomRect Rect, int Patterns, PassRange Pass);
@@ -58,6 +63,8 @@ public abstract record RoomSliceEvent
 {
     /// <summary>The static scan finished: how many rectangles were checked and how many are clean.</summary>
     public sealed record Scanned(int Candidates, int Clean, int Step) : RoomSliceEvent;
+    /// <summary>Rolls start on this candidate.</summary>
+    public sealed record Checking(RoomRect Rect) : RoomSliceEvent;
     public sealed record Kept(SlicedRoom Room) : RoomSliceEvent;
     public sealed record Skipped(RejectedRoom Room) : RoomSliceEvent;
 }
@@ -145,7 +152,8 @@ public static class RoomSlicer
             if (kept.Count >= opt.MaxRooms || rejected.Count >= opt.MaxRejects) break;
             cancellationToken.ThrowIfCancellationRequested();
             var r = rects[idx];
-            if (OverlapsAny(r, kept)) continue;
+            if (OverlapsAny(r, kept) || opt.Reserved.Any(r.Overlaps)) continue;
+            onEvent?.Invoke(new RoomSliceEvent.Checking(r));
             var (pass, px) = Measure(bitmap, width, r, colorCount, bgColor, opt, po);
             if (pass.Rolls > 0 && pass.Low >= opt.MinPassLow)
             {
@@ -161,9 +169,29 @@ public static class RoomSlicer
             }
         }
 
-        int covered = kept.Sum(k => k.Rect.Area);
+        int covered = kept.Sum(k => k.Rect.Area) + opt.Reserved.Sum(r => r.Area);
         return new RoomSliceResult(kept.ToArray(), rejected.ToArray(), rects.Count, order.Count, step,
             minSide, maxSide, width * height - covered);
+    }
+
+    /// <summary>
+    /// Checks one hand-picked rectangle as a room: the static dead-pattern check, then the same rolls as
+    /// <see cref="Slice"/>. Never refuses; <see cref="RoomCheck.Passes"/> says whether the slicer would
+    /// have kept it.
+    /// </summary>
+    public static RoomCheck Check(
+        byte[] bitmap, int width, int height, int colorCount, byte bgColor, RoomRect r,
+        RoomSliceOptions opt, CancellationToken cancellationToken = default)
+    {
+        PatternWindow.Validate(opt.PatternSize);
+        if (r.X < 0 || r.Y < 0 || r.W < 1 || r.H < 1 || r.X + r.W > width || r.Y + r.H > height)
+            throw new ArgumentOutOfRangeException(nameof(r), $"room {r} is outside the {width}x{height} input");
+        var rep = StaticDeadPatterns.Analyze(bitmap, width, height, r.X, r.Y, r.W, r.H, opt.Symmetry, periodicInput: false, patternSize: opt.PatternSize);
+        var dead = rep.DeadCells().Select(c => c.Y * width + c.X).ToArray();
+        var po = new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = opt.MaxThreads };
+        var (pass, px) = Measure(bitmap, width, r, colorCount, bgColor, opt, po);
+        bool ok = rep.Summary.Clean && pass.Rolls > 0 && pass.Low >= opt.MinPassLow;
+        return new RoomCheck(new SlicedRoom(r, rep.Summary.PatternCount, pass, px), ok, dead);
     }
 
     /// <summary>Resolved [min, max] room side for an input and options.</summary>

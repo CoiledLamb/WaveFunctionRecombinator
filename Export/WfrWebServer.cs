@@ -145,6 +145,10 @@ public static class WfrWebServer
     {
         public int MinSide { get; set; }
         public int MaxSide { get; set; }
+        /// <summary>[x, y, w, h] to check just that rectangle as a room (hand-picked), else null to slice.</summary>
+        public int[]? Rect { get; set; }
+        /// <summary>Rooms already picked by hand, as [x, y, w, h]: slicing works around them.</summary>
+        public int[][]? Reserved { get; set; }
     }
 
     public sealed class RerollRequestDto
@@ -746,7 +750,9 @@ public static class WfrWebServer
                     GenHeight = profile.GenHeight,
                     PeriodicOutput = profile.PeriodicOutput,
                     Border = profile.Border,
+                    Reserved = (sliceReq.Reserved ?? []).Take(256).Select(a => ToRoomRect(a, req.Width, req.Height)).ToArray(),
                 };
+                RoomRect? pick = sliceReq.Rect is { } pr ? ToRoomRect(pr, req.Width, req.Height) : null;
 
                 using var job = SliceJobs.Begin();
                 ctx.Response.StatusCode = 200;
@@ -772,12 +778,23 @@ public static class WfrWebServer
 
                 try
                 {
+                    if (pick is { } one)
+                    {
+                        var chk = RoomSlicer.Check(pixels, req.Width, req.Height, palette.Length, (byte)req.BgColor, one, opt, job.Token);
+                        var rr = chk.Room;
+                        SendLine(new { type = chk.Passes ? "room" : "skip", x = rr.Rect.X, y = rr.Rect.Y, w = rr.Rect.W, h = rr.Rect.H, patterns = rr.Patterns, pass = PassObj(rr.Pass, audited: true), dead = chk.DeadCells });
+                        SendLine(new { type = "done", rooms = 1 });
+                        return;
+                    }
                     var res = RoomSlicer.Slice(pixels, req.Width, req.Height, palette.Length, (byte)req.BgColor, opt, ev =>
                     {
                         switch (ev)
                         {
                             case RoomSliceEvent.Scanned s:
                                 SendLine(new { type = "scan", candidates = s.Candidates, clean = s.Clean, step = s.Step });
+                                break;
+                            case RoomSliceEvent.Checking c:
+                                SendLine(new { type = "check", x = c.Rect.X, y = c.Rect.Y, w = c.Rect.W, h = c.Rect.H });
                                 break;
                             case RoomSliceEvent.Kept k:
                                 SendLine(new { type = "room", x = k.Room.Rect.X, y = k.Room.Rect.Y, w = k.Room.Rect.W, h = k.Room.Rect.H, patterns = k.Room.Patterns, pass = PassObj(k.Room.Pass, audited: true) });
@@ -833,6 +850,13 @@ public static class WfrWebServer
     }
 
     private const int MaxSamplePixels = 1 << 20;
+
+    private static RoomRect ToRoomRect(int[] a, int width, int height)
+    {
+        if (a is not { Length: 4 } || a[0] < 0 || a[1] < 0 || a[2] < 1 || a[3] < 1 || a[0] + a[2] > width || a[1] + a[3] > height)
+            throw new InvalidDataException("Room rectangles are [x, y, w, h] inside the sample.");
+        return new RoomRect(a[0], a[1], a[2], a[3]);
+    }
 
     private static bool IsLocalOrigin(string? origin)
     {
@@ -1272,6 +1296,7 @@ public static class WfrWebServer
     --pelagic: #0e8ca8;
     --deep-navy: #05223d;
     --red: #ff5a43;
+    --room-risk: #f07a2a;   /* darker and more orange than the mint, so the two differ in brightness too */
     --mono: 'Source Code Pro', 'Consolas', ui-monospace, monospace;
   }
   * { box-sizing: border-box; }
@@ -1529,6 +1554,10 @@ public static class WfrWebServer
   .canvas-view.zoomed { border: 1px solid rgba(45, 212, 191, 0.28); border-radius: 6px; }
   .canvas-view.panning, .canvas-view.panning canvas { cursor: grabbing !important; }
   .canvas-stack { position: relative; display: inline-block; line-height: 0; }
+  .room-pulse { position: absolute; pointer-events: none; border: 2px solid var(--seafoam); border-radius: 1px; animation: room-pulse 1s ease-in-out infinite alternate; }
+  @keyframes room-pulse { from { opacity: 0.15; } to { opacity: 0.9; } }
+  .parent-strip .room canvas { cursor: pointer; }
+  .parent-strip .room.risky canvas { border: 2px dotted var(--room-risk); }
   #lockCanvas { display: block; max-width: 100%; }
   #cursorCanvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; border: 1px solid transparent; box-sizing: border-box; }
   #tileCanvas { display: block; margin: 0 auto; border: 1px solid rgba(45, 212, 191, 0.18); border-radius: 4px; image-rendering: pixelated; }
@@ -1747,7 +1776,7 @@ public static class WfrWebServer
       </div>
 
       <div id="canvasView" class="canvas-view">
-        <span class="canvas-stack"><canvas id="lockCanvas"></canvas><canvas id="cursorCanvas" aria-hidden="true"></canvas></span>
+        <span class="canvas-stack"><canvas id="lockCanvas"></canvas><canvas id="cursorCanvas" aria-hidden="true"></canvas><span id="roomPulse" class="room-pulse" style="display:none"></span></span>
       </div>
       <div class="brush-bar">
         <div class="seg" role="group" aria-label="Brush mode">
@@ -1770,6 +1799,7 @@ public static class WfrWebServer
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px">
         <span class="hint" id="lockInfo" style="margin-top:0;line-height:1.25">click or drag to lock pixels</span>
         <div style="display:flex;gap:5px;flex-shrink:0">
+          <button id="btnSlice" class="save-btn" title="slice into rooms (with a selection: check just that box)" aria-label="Slice into rooms"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9"/><path d="M14.5 14.5 20 20"/><path d="M8.1 8.1 12 12"/></svg></button>
           <button id="btnKeepParent" class="save-btn" title="keep these edits as a parent (only the selected ones, with a selection)" aria-label="Keep these edits as a crossover parent"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7"/><path d="M12 12v5"/></svg></button>
           <button id="btnCanvasSize" class="save-btn" title="canvas size" aria-label="Canvas size" aria-expanded="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></svg></button>
           <button id="btnTilePreview" class="save-btn" title="wrap preview: off" aria-label="Wrap preview" aria-pressed="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg></button>
@@ -1779,6 +1809,7 @@ public static class WfrWebServer
         </div>
       </div>
       <div id="parentStrip" class="parent-strip" style="display:none"></div>
+      <div id="roomStrip" class="parent-strip" style="display:none"></div>
       <div id="sizePanel" class="size-panel" style="display:none">
         <label for="inCanvasW">w</label><input type="number" id="inCanvasW" min="3" max="128">
         <label for="inCanvasH">h</label><input type="number" id="inCanvasH" min="3" max="128">
@@ -2042,7 +2073,7 @@ function loadBitmapIntoEditor(b) {
   // Loading is an undo step like any edit, so a stray click on an example can't eat a drawing.
   if (currentBmp) pushUndo(editorSnapshot());
   // Copy the pixels: the brush edits in place, and example/snippet objects must stay as shipped.
-  currentBmp = { ...b, pixels: b.pixels.slice(), sourcePixels: b.pixels.slice(), parents: [] };
+  currentBmp = { ...b, pixels: b.pixels.slice(), sourcePixels: b.pixels.slice(), parents: [], rooms: [] };
   b = currentBmp;
   lockMask = new Array(b.width * b.height).fill(false);
   sel = null; lastEndIdx = -1; zoom = 1;
@@ -2144,6 +2175,7 @@ function drawLockEditor() {
     for (const [i, round] of junctions.dead) dot(i, px * 0.2, red, round > 1);
     for (const i of seamShown) dot(i, px * 0.11, 'rgba(234,225,202,0.75)', false);
   }
+  drawRooms(ctx, px);
   const sr = selRect();
   if (sr && sr.x + sr.w <= currentBmp.width && sr.y + sr.h <= currentBmp.height) {
     ctx.save();
@@ -2165,6 +2197,7 @@ function drawLockEditor() {
   drawTilePreview();
   syncSizePanel();
   renderParents();
+  renderRooms();
   info.title = junctions && junctions.dead.size ? "red: a 3×3 here can't continue on some side, so solves stall on it"
     : seamShown.length ? 'dots: a 3×3 you painted here only exists where the edges wrap around' : '';
 }
@@ -2256,6 +2289,171 @@ function renderParents() {
     strip.appendChild(wrap);
   });
 }
+// ---- rooms (room slicer) -------------------------------------------------------------------
+// A room is a rectangle of the canvas that works on its own as a non-periodic sample. Rooms live on
+// currentBmp with a copy of their pixels; painting inside one drops it, since its check no longer holds.
+let roomHover = -1;
+let sliceCtl = null;      // AbortController of the running slice
+function roomCrop(r) {
+  const b = currentBmp, out = [];
+  for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) out.push(b.pixels[y * b.width + x]);
+  return out;
+}
+function liveRooms() {
+  const b = currentBmp;
+  if (!b || !b.rooms || !b.rooms.length) return [];
+  const keep = b.rooms.filter(r => r.x + r.w <= b.width && r.y + r.h <= b.height && roomCrop(r).every((v, i) => v === r.px[i]));
+  if (keep.length !== b.rooms.length) { b.rooms = keep; roomHover = -1; }
+  return keep;
+}
+function strokeRoom(ctx, px, r, color, dotted, width) {
+  const x = r.x * px + 1, y = r.y * px + 1, w = r.w * px - 2, h = r.h * px - 2;
+  ctx.save();
+  ctx.lineWidth = width + 2; ctx.strokeStyle = 'rgba(2,6,8,0.85)';
+  if (dotted) ctx.setLineDash([1, width + 3]), ctx.lineCap = 'round';
+  ctx.strokeRect(x, y, w, h);
+  ctx.lineWidth = width; ctx.strokeStyle = color;
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+function drawRooms(ctx, px) {
+  const css = getComputedStyle(document.documentElement);
+  const ok = css.getPropertyValue('--seafoam').trim() || '#9cf5c5', risk = css.getPropertyValue('--room-risk').trim() || '#f07a2a';
+  const red = css.getPropertyValue('--red').trim() || '#ff5a43';
+  const lw = Math.max(1.5, Math.min(3, px / 6));
+  liveRooms().forEach((r, k) => {
+    strokeRoom(ctx, px, r, k === roomHover ? '#eae1ca' : r.risky ? risk : ok, r.risky, k === roomHover ? lw + 1 : lw);
+    for (const i of r.dead || []) {
+      const cx = (i % currentBmp.width + 0.5) * px, cy = (Math.floor(i / currentBmp.width) + 0.5) * px;
+      ctx.beginPath(); ctx.arc(cx, cy, px * 0.2, 0, Math.PI * 2);
+      ctx.fillStyle = red; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(2,6,8,0.85)'; ctx.stroke(); ctx.lineWidth = 1;
+    }
+  });
+}
+function showRoomPulse(r) {
+  const el = document.getElementById('roomPulse'), b = currentBmp;
+  if (!r || !b) { el.style.display = 'none'; return; }
+  Object.assign(el.style, { display: '', left: (r.x / b.width * 100) + '%', top: (r.y / b.height * 100) + '%', width: (r.w / b.width * 100) + '%', height: (r.h / b.height * 100) + '%' });
+}
+let roomStripKey = '';
+function renderRooms() {
+  const strip = document.getElementById('roomStrip');
+  const list = liveRooms();
+  // Hovering a thumb redraws the canvas; rebuilding the strip then would pull the thumb out from under the mouse.
+  const key = JSON.stringify([list.map(r => [r.x, r.y, r.w, r.h, r.risky]), currentBmp.palette]);
+  if (key === roomStripKey) return;
+  roomStripKey = key;
+  strip.style.display = list.length ? '' : 'none';
+  strip.textContent = '';
+  if (!list.length) return;
+  const lab = document.createElement('span');
+  lab.textContent = 'rooms';
+  strip.appendChild(lab);
+  list.forEach((r, k) => {
+    const wrap = document.createElement('span');
+    wrap.className = 'parent room' + (r.risky ? ' risky' : '');
+    const s = Math.max(1, Math.floor(40 / Math.max(r.w, r.h)));
+    const c = document.createElement('canvas');
+    c.width = r.w * s; c.height = r.h * s;
+    if (r.risky) c.title = `${r.pass.passes}/${r.pass.rolls}`;
+    c.setAttribute('aria-label', `Use room ${k + 1} (${r.w}×${r.h}) as the sample`);
+    const g = c.getContext('2d');
+    r.px.forEach((v, i) => { g.fillStyle = rgb(currentBmp.palette, v); g.fillRect((i % r.w) * s, Math.floor(i / r.w) * s, s, s); });
+    c.onmouseenter = () => { roomHover = k; drawLockEditor(); };
+    c.onmouseleave = () => { roomHover = -1; drawLockEditor(); };
+    c.onclick = () => useRoom(r, k);
+    wrap.appendChild(c);
+    strip.appendChild(wrap);
+  });
+}
+// Loads a room as the sample. Loading is an undo step, so ctrl+z brings the full image (and its rooms) back.
+function useRoom(r, k) {
+  const b = currentBmp;
+  roomHover = -1;
+  loadBitmapIntoEditor({ name: `${b.name || 'sample'}_room${k + 1}`, width: r.w, height: r.h, pixels: r.px.slice(), palette: b.palette, bgColor: b.bgColor });
+  setStatus(`room ${k + 1} is the sample now. ctrl+z goes back to the full image.`);
+}
+function sliceSettings() {
+  return {
+    profile: document.getElementById('selProfile').value,
+    symmetry: Number(document.getElementById('selSym').value),
+    periodicInput: document.getElementById('chkPerIn').checked,
+    periodicOutput: document.getElementById('chkPerOut').checked,
+    groundColor: Number(document.getElementById('selGround').value),
+    skyColor: Number(document.getElementById('selSky').value),
+    closedBorder: document.getElementById('chkClosed').checked,
+    patternSize: Number(document.getElementById('selN').value),
+    minSize: Number(document.getElementById('inMinSize').value),
+    maxSize: Number(document.getElementById('inMaxSize').value),
+    genW: Number(document.getElementById('inGenW').value),
+    genH: Number(document.getElementById('inGenH').value)
+  };
+}
+const SCISSORS_SVG = document.getElementById('btnSlice').innerHTML;
+const STOP_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" style="display:block"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></svg>';
+function setSliceRunning(on) {
+  const btn = document.getElementById('btnSlice');
+  btn.innerHTML = on ? STOP_SVG : SCISSORS_SVG;
+  btn.style.borderColor = on ? 'var(--ivory)' : '';
+  btn.title = on ? 'stop slicing' : 'slice into rooms (with a selection: check just that box)';
+  if (!on) showRoomPulse(null);
+}
+async function sliceRooms() {
+  if (sliceCtl) { sliceCtl.abort(); postApi('/api/slice-stop', '{}').catch(() => {}); return; }
+  const b = currentBmp;
+  if (!b) return;
+  const box = sel ? selRect() : null;
+  // A hand-picked box replaces any room it overlaps; a full slice keeps hand-picked rooms and redoes the rest.
+  const manual = liveRooms().filter(r => r.manual && !(box && overlaps(r, box)));
+  const payload = { name: b.name, width: b.width, height: b.height, pixels: b.pixels, palette: b.palette, bgColor: b.bgColor ?? 0, ...sliceSettings(),
+    rect: box ? [box.x, box.y, box.w, box.h] : null, reserved: box ? null : manual.map(r => [r.x, r.y, r.w, r.h]) };
+  const snapshot = b.pixels.slice();
+  b.rooms = box ? liveRooms().filter(r => !overlaps(r, box)) : manual;
+  sel = null;
+  drawLockEditor();
+  const ctl = sliceCtl = new AbortController();
+  setSliceRunning(true);
+  showRoomPulse(box);
+  setStatus(box ? 'checking the box…' : 'slicing…');
+  let found = 0, stopped = false;
+  try {
+    const resp = await postApi('/api/slice', JSON.stringify(payload), { signal: ctl.signal });
+    if (!resp.ok || !resp.body) { const j = await resp.json().catch(() => ({})); throw new Error(j.error || `HTTP ${resp.status}`); }
+    const reader = resp.body.getReader(), decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const m = JSON.parse(line);
+        if (m.type === 'error') throw new Error(m.error);
+        if (m.type === 'cancelled') stopped = true;
+        if (m.type === 'check' && currentBmp === b) showRoomPulse(m);
+        if (m.type !== 'room' && !(m.type === 'skip' && box)) continue;
+        // Rooms are checked against the pixels sent; if the canvas changed meanwhile, liveRooms drops them.
+        const r = { x: m.x, y: m.y, w: m.w, h: m.h, pass: m.pass, risky: m.type === 'skip', manual: !!box, dead: m.dead || [] };
+        r.px = [];
+        for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) r.px.push(snapshot[y * b.width + x]);
+        if (currentBmp === b) { b.rooms = [...(b.rooms || []), r]; found++; drawLockEditor(); }
+      }
+    }
+    if (currentBmp === b) setStatus(stopped ? 'slicing stopped.' : box ? '' : found ? '' : 'no rooms found at these settings.');
+  } catch (err) {
+    if (err.name !== 'AbortError') setStatus('slice failed: ' + err.message, true);
+    else setStatus('slicing stopped.');
+  } finally {
+    if (sliceCtl === ctl) sliceCtl = null;
+    setSliceRunning(false);
+  }
+}
+function overlaps(a, b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
+document.getElementById('btnSlice').onclick = sliceRooms;
+
 // What compile sends. Parents are scored against the input, so a blank input would just win as itself:
 // when the canvas is one color, parent 1 becomes the input and the rest are spliced into it.
 function compileInputs() {
