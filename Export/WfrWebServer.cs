@@ -2061,11 +2061,7 @@ function drawLockEditor() {
     ctx.strokeRect(sr.x * px + 1, sr.y * px + 1, sr.w * px - 2, sr.h * px - 2);
     ctx.restore();
   }
-  const locked = lockMask.filter(Boolean).length;
   const bits = [`${currentBmp.width}×${currentBmp.height}`];
-  const painted = editDiff().length;
-  if (painted) bits.push(`${painted} painted`);
-  if (locked) bits.push(`${locked} locked`);
   if (zoom > 1) bits.push(`${Math.round(zoom * 10) / 10}× zoom`);
   if (junctions && junctions.dead.size) bits.push(`${junctions.dead.size} dead`);
   else if (seamShown.length) bits.push(`${seamShown.length} wrap-only`);
