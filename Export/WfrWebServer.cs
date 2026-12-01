@@ -1770,7 +1770,7 @@ public static class WfrWebServer
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px">
         <span class="hint" id="lockInfo" style="margin-top:0;line-height:1.25">click or drag to lock pixels</span>
         <div style="display:flex;gap:5px;flex-shrink:0">
-          <button id="btnKeepParent" class="save-btn" title="keep these edits as a parent" aria-label="Keep these edits as a crossover parent"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7"/><path d="M12 12v5"/></svg></button>
+          <button id="btnKeepParent" class="save-btn" title="keep these edits as a parent (only the selected ones, with a selection)" aria-label="Keep these edits as a crossover parent"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7"/><path d="M12 12v5"/></svg></button>
           <button id="btnCanvasSize" class="save-btn" title="canvas size" aria-label="Canvas size" aria-expanded="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></svg></button>
           <button id="btnTilePreview" class="save-btn" title="wrap preview: off" aria-label="Wrap preview" aria-pressed="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg></button>
           <button id="btnExportInput" class="save-btn" title="export model for engines (json + gumin xml)" aria-label="Export input sample model"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="M4 7.5 12 12l8-4.5"/><path d="M12 12v9"/></svg></button>
@@ -2205,13 +2205,14 @@ function parentPixels(ov) {
 function keepParent() {
   const b = currentBmp;
   if (!b) return;
-  const diff = editDiff();
-  if (!diff.length) { setStatus('paint some edits first, then keep them as a parent.', true); return; }
+  // With a selection, only the edits inside it become the parent; the rest stay on the canvas.
+  const boxed = !!sel;
+  const diff = editDiff().filter(i => !boxed || insideSel(i % b.width, Math.floor(i / b.width)));
+  if (!diff.length) { setStatus(boxed ? 'no edits inside the selection.' : 'paint some edits first, then keep them as a parent.', true); return; }
   pushUndo(editorSnapshot());
   const ov = new Array(b.pixels.length).fill(-1);
-  for (const i of diff) ov[i] = b.pixels[i];
+  for (const i of diff) { ov[i] = b.pixels[i]; b.pixels[i] = b.sourcePixels[i]; }
   b.parents = [...(b.parents || []), ov];
-  b.pixels = b.sourcePixels.slice();
   sel = null;
   drawLockEditor();
   scheduleJunctionCheck();
