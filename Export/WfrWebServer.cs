@@ -1924,7 +1924,8 @@ let selCell = null;
 function displayPalette(pal) {
   // Theme-match pure 3-color grayscale dungeon bitmaps to Abyssal / Cyan / Sea-Ivory for preview clarity
   // (1:1 PNG downloads always export the exact original RGB palette!)
-  if (pal && pal.length === 3 && pal.every(c => Math.abs(c[0] - c[1]) <= 4 && Math.abs(c[1] - c[2]) <= 4)) {
+  // Transparent entries are stored as 0,0,0, so they'd pass as gray: only all-opaque palettes count.
+  if (pal && pal.length === 3 && pal.every(c => !(c.length > 3 && c[3] < 128) && Math.abs(c[0] - c[1]) <= 4 && Math.abs(c[1] - c[2]) <= 4)) {
     return [[3, 12, 20], [14, 88, 112], [234, 225, 202]];
   }
   return pal;
