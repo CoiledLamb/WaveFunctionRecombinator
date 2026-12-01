@@ -30,6 +30,9 @@ public static class WfrWebServer
     /// <summary>One size check at a time, kept apart so it never stops a compile's audit.</summary>
     private static readonly JobSlot SizeJobs = new();
 
+    /// <summary>One room slice at a time; a new slice (or <c>/api/slice-stop</c>) cancels the one before it.</summary>
+    private static readonly JobSlot SliceJobs = new();
+
     /// <summary>
     /// A single-flight job slot. <see cref="Begin"/> cancels whatever holds the slot, waits for it to
     /// let go, then takes it, so two heavy jobs never share the cores.
@@ -135,6 +138,13 @@ public static class WfrWebServer
         public int Confirm { get; set; } = 20;
         /// <summary>Fresh rolls per elite in the post-search audit (0 = skip).</summary>
         public int Audit { get; set; } = 100;
+    }
+
+    /// <summary>Room-slice fields, read from the same body as <see cref="CompileRequestDto"/> (0 = auto).</summary>
+    public sealed class SliceRequestDto
+    {
+        public int MinSide { get; set; }
+        public int MaxSide { get; set; }
     }
 
     public sealed class RerollRequestDto
@@ -706,6 +716,91 @@ public static class WfrWebServer
                 if (bundle.SizeClamped) ctx.Response.Headers["X-Wfr-Size-Clamped"] = $"{EngineExport.MinOutSize}..{EngineExport.MaxOutSize}";
                 ctx.Response.Headers["Content-Disposition"] = $"attachment; filename=\"{bundle.BaseName}_export.zip\"";
                 WriteBytes(ctx.Response, 200, "application/zip", EngineExport.ToZip(bundle));
+                return;
+            }
+
+            if (method == "POST" && path == "/api/slice-stop")
+            {
+                WriteJson(ctx.Response, 200, new { stopped = SliceJobs.Stop() });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/slice")
+            {
+                // NDJSON: one "scan" line, then a "room" or "skip" line per shortlisted rectangle, then "done".
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                string body = reader.ReadToEnd();
+                var req = JsonSerializer.Deserialize<CompileRequestDto>(body, JsonOpts)
+                    ?? throw new InvalidDataException("Invalid slice request JSON.");
+                var sliceReq = JsonSerializer.Deserialize<SliceRequestDto>(body, JsonOpts) ?? new SliceRequestDto();
+                var palette = ToValidatedPalette(req.Palette);
+                var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, palette.Length, req.BgColor, "pixels");
+                var profile = ResolveRequestProfile(req);
+                var opt = new RoomSliceOptions
+                {
+                    Symmetry = profile.Symmetry,
+                    PatternSize = profile.PatternSize,
+                    MinSide = Math.Clamp(sliceReq.MinSide, 0, 256),
+                    MaxSide = Math.Clamp(sliceReq.MaxSide, 0, 256),
+                    GenWidth = profile.GenWidth,
+                    GenHeight = profile.GenHeight,
+                    PeriodicOutput = profile.PeriodicOutput,
+                    Border = profile.Border,
+                };
+
+                using var job = SliceJobs.Begin();
+                ctx.Response.StatusCode = 200;
+                ctx.Response.ContentType = "application/x-ndjson; charset=utf-8";
+                ctx.Response.SendChunked = true;
+                ctx.Response.Headers["Cache-Control"] = "no-cache";
+                bool clientGone = false;
+                void SendLine(object payload)
+                {
+                    if (clientGone) return;
+                    try
+                    {
+                        byte[] line = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload) + "\n");
+                        ctx.Response.OutputStream.Write(line, 0, line.Length);
+                        ctx.Response.OutputStream.Flush();
+                    }
+                    catch (Exception ex) when (ex is IOException or HttpListenerException or ObjectDisposedException)
+                    {
+                        clientGone = true;
+                        job.Cancel();
+                    }
+                }
+
+                try
+                {
+                    var res = RoomSlicer.Slice(pixels, req.Width, req.Height, palette.Length, (byte)req.BgColor, opt, ev =>
+                    {
+                        switch (ev)
+                        {
+                            case RoomSliceEvent.Scanned s:
+                                SendLine(new { type = "scan", candidates = s.Candidates, clean = s.Clean, step = s.Step });
+                                break;
+                            case RoomSliceEvent.Kept k:
+                                SendLine(new { type = "room", x = k.Room.Rect.X, y = k.Room.Rect.Y, w = k.Room.Rect.W, h = k.Room.Rect.H, patterns = k.Room.Patterns, pass = PassObj(k.Room.Pass, audited: true) });
+                                break;
+                            case RoomSliceEvent.Skipped r:
+                                SendLine(new { type = "skip", x = r.Room.Rect.X, y = r.Room.Rect.Y, w = r.Room.Rect.W, h = r.Room.Rect.H, patterns = r.Room.Patterns, pass = PassObj(r.Room.Pass, audited: true) });
+                                break;
+                        }
+                    }, job.Token);
+                    SendLine(new { type = "done", rooms = res.Rooms.Length, uncovered = res.Uncovered, minSide = res.MinSide, maxSide = res.MaxSide });
+                }
+                catch (OperationCanceledException)
+                {
+                    SendLine(new { type = "cancelled" });
+                }
+                catch (Exception ex)
+                {
+                    SendLine(new { type = "error", error = ex.Message });
+                }
+                finally
+                {
+                    try { ctx.Response.OutputStream.Close(); } catch { }
+                }
                 return;
             }
 

@@ -315,6 +315,48 @@ if (mode == "export")
     return;
 }
 
+if (mode == "slice")
+{
+    var (profile, bmp, _) = PrepareCompile("slice");
+    var opt = new RoomSliceOptions
+    {
+        Symmetry = profile.Symmetry, PatternSize = profile.PatternSize,
+        MinSide = int.Parse(GetArg(args, "--min-side") ?? "0"),
+        MaxSide = int.Parse(GetArg(args, "--max-side") ?? "0"),
+        Rollouts = int.Parse(GetArg(args, "--rollouts") ?? "32"),
+        GenWidth = profile.GenWidth, GenHeight = profile.GenHeight,
+        PeriodicOutput = profile.PeriodicOutput, Border = profile.Border,
+    };
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    double scanMs = 0;
+    var res = RoomSlicer.Slice(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, bmp.BackgroundColorIndex, opt, ev =>
+    {
+        switch (ev)
+        {
+            case RoomSliceEvent.Scanned s:
+                scanMs = sw.Elapsed.TotalMilliseconds;
+                Console.WriteLine($"scan: {s.Candidates:N0} rects (step {s.Step}), {s.Clean:N0} clean, {scanMs:F0} ms");
+                break;
+            case RoomSliceEvent.Kept k:
+                Console.WriteLine($"  kept    {k.Room.Rect.X},{k.Room.Rect.Y} {k.Room.Rect.W}x{k.Room.Rect.H}  {k.Room.Patterns} patterns  {PassStats.Format(k.Room.Pass)}");
+                break;
+            case RoomSliceEvent.Skipped r:
+                Console.WriteLine($"  skipped {r.Room.Rect.X},{r.Room.Rect.Y} {r.Room.Rect.W}x{r.Room.Rect.H}  {r.Room.Patterns} patterns  {PassStats.Format(r.Room.Pass)}");
+                break;
+        }
+    });
+    Console.WriteLine($"{res.Rooms.Length} rooms, sides {res.MinSide}..{res.MaxSide}, {res.Uncovered} of {bmp.Width * bmp.Height} cells uncovered, {sw.Elapsed.TotalMilliseconds:F0} ms total");
+    if (GetArg(args, "--json") is { } jsonPath)
+        File.WriteAllText(jsonPath, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            w = bmp.Width, h = bmp.Height, pixels = bmp.Pixels.Select(b => (int)b),
+            palette = bmp.Palette.Select(c => new[] { (int)c.R, c.G, c.B }),
+            rooms = res.Rooms.Select(r => new[] { r.Rect.X, r.Rect.Y, r.Rect.W, r.Rect.H }),
+            rejected = res.Rejected.Select(r => new[] { r.Rect.X, r.Rect.Y, r.Rect.W, r.Rect.H }),
+        }));
+    return;
+}
+
 if (mode == "compile")
 {
     var (profile, bmp, lockMask) = PrepareCompile("compile");
