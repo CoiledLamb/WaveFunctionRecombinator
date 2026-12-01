@@ -136,6 +136,15 @@ public static class WfrCompiler
     public const double DefaultCrossoverRate = 0.15;
     /// <summary>Master seed of the search (the golden selftest numbers come from this one).</summary>
     public const ulong DefaultSeed = 20261128UL;
+    /// <summary>Largest candidate batch a streamed run accepts.</summary>
+    public const int MaxStreamBatch = 512;
+    /// <summary>
+    /// Candidates per batch of a streamed run (onProgress set) when the caller names none: 96 on 16+
+    /// logical cores, else 48. The batch size changes which children get drawn, so two machines only
+    /// get the same maps from the same seed when they use the same batch size; pass it explicitly
+    /// (web build, share links) to make a run reproducible anywhere.
+    /// </summary>
+    public static int DefaultStreamBatch => Environment.ProcessorCount >= 16 ? 96 : 48;
 
     public static WfrCompileResult Run(
         IndexedBitmap inputBitmap,
@@ -154,7 +163,8 @@ public static class WfrCompiler
         int capRedraws = DefaultCapRedraws,
         int zeroPassAbort = DefaultZeroPassAbort,
         double crossoverRate = DefaultCrossoverRate,
-        IReadOnlyList<byte[]>? extraParents = null)
+        IReadOnlyList<byte[]>? extraParents = null,
+        int streamBatch = 0)
     {
         // Cancellation is checked between batches and by every parallel loop, so a stopped run
         // frees the cores within one batch instead of finishing the whole search.
@@ -321,7 +331,9 @@ public static class WfrCompiler
 
         EmitProgress("baseline");
 
-        int streamBatch = Environment.ProcessorCount >= 16 ? 96 : 48;
+        if (streamBatch < 0 || streamBatch > MaxStreamBatch)
+            throw new ArgumentOutOfRangeException(nameof(streamBatch), $"The batch size must be 1..{MaxStreamBatch}, or 0 for the machine default.");
+        if (streamBatch == 0) streamBatch = DefaultStreamBatch;
         while (remaining > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();

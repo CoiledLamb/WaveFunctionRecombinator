@@ -53,6 +53,8 @@ public static class StudioApi
         public int Confirm { get; set; } = 20;
         /// <summary>Fresh rolls per elite in the post-search audit (0 = skip).</summary>
         public int Audit { get; set; } = 100;
+        /// <summary>Candidates per streamed batch; 0 = this machine's default. Same seed + same batch = same maps.</summary>
+        public int Batch { get; set; } = 0;
     }
 
     /// <summary>Room-slice fields, read from the same body as <see cref="CompileRequestDto"/> (0 = auto).</summary>
@@ -611,10 +613,13 @@ public static class StudioApi
         audited
     };
 
-    private static ProfileTargetConfig ResolveRequestProfile(CompileRequestDto req)
+    internal static ProfileTargetConfig ResolveRequestProfile(CompileRequestDto req)
     {
+        // Every size is clamped to the studio's own field ranges, so a hand-made request (or, in the web
+        // build, a crafted share link) can't ask for a map big enough to hang the run.
         var profile = ProfileLibrary.Resolve(
-            req.Profile, req.MinSize, req.MaxSize, req.Symmetry, req.GenW, req.GenH,
+            req.Profile, Math.Clamp(req.MinSize, 2, 200), Math.Clamp(req.MaxSize, 4, 400), req.Symmetry,
+            Math.Clamp(req.GenW, 12, 96), Math.Clamp(req.GenH, 12, 64),
             periodicInput: req.PeriodicInput,
             periodicOutput: req.PeriodicOutput,
             groundColor: req.GroundColor,
@@ -654,7 +659,7 @@ public static class StudioApi
             }
         }
 
-        int? maxDiffs = req.MaxDiffs > 0 ? req.MaxDiffs : null;
+        int? maxDiffs = req.MaxDiffs > 0 ? Math.Min(req.MaxDiffs, pixels.Length) : null;
         var res = WfrCompiler.Run(
             bmp, profile,
             iterations: Math.Clamp(req.Iterations, 64, 5000),
@@ -666,7 +671,8 @@ public static class StudioApi
             confirmRollouts: Math.Clamp(req.Confirm, 0, 60),
             auditRollouts: auditRollouts,
             cancellationToken: cancellationToken,
-            extraParents: extraParents);
+            extraParents: extraParents,
+            streamBatch: Math.Clamp(req.Batch, 0, WfrCompiler.MaxStreamBatch));
         return res;
     }
 
