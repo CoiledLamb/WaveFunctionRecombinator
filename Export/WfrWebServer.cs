@@ -2234,6 +2234,13 @@ function renderParents() {
     strip.appendChild(wrap);
   });
 }
+// What compile sends. Parents are scored against the input, so a blank input would just win as itself:
+// when the canvas is one color, parent 1 becomes the input and the rest are spliced into it.
+function compileInputs() {
+  const parents = (currentBmp.parents || []).map(parentPixels), px = currentBmp.pixels;
+  if (parents.length && px.every(v => v === px[0])) return { pixels: parents[0], parents: parents.slice(1) };
+  return { pixels: px, parents };
+}
 document.getElementById('btnKeepParent').onclick = keepParent;
 
 function renderSwatches() {
@@ -3220,15 +3227,16 @@ document.getElementById('btnRun').onclick = async () => {
   clearResultsForRun();
   setStatus('starting...');
   try {
+    const run = compileInputs();
     const payload = {
       name: currentBmp.name,
       width: currentBmp.width,
       height: currentBmp.height,
-      pixels: currentBmp.pixels,
+      pixels: run.pixels,
       palette: currentBmp.palette,
       bgColor: currentBmp.bgColor,
       lockMask: lockMask,
-      extraParents: (currentBmp.parents || []).map(parentPixels),
+      extraParents: run.parents,
       profile: document.getElementById('selProfile').value,
       symmetry: Number(document.getElementById('selSym').value),
       periodicInput: document.getElementById('chkPerIn').checked,
