@@ -555,6 +555,7 @@ public static class OverlappingWfcSolver
         {
             if (!EntropyHeap.Build(ws, pops, sumW, sumWLW, entDirty, activeN, ref rng))
             {
+                LogEmptyCell(ws, model, pops, a2g, activeN, w, h, -1, 0);
                 symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
                 return false;
             }
@@ -566,6 +567,7 @@ public static class OverlappingWfcSolver
                 int pop = pops[ai];
                 if (pop == 0)
                 {
+                    LogEmptyCell(ws, model, pops, a2g, activeN, w, h, ai, 0);
                     symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
                     return false;
                 }
@@ -582,6 +584,7 @@ public static class OverlappingWfcSolver
                 bestAi = EntropyHeap.Next(ws, pops, sumW, sumWLW, entDirty, activeN);
                 if (bestAi == EntropyHeap.Emptied)
                 {
+                    LogEmptyCell(ws, model, pops, a2g, activeN, w, h, -1, observeSteps);
                     symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
                     return false;
                 }
@@ -601,6 +604,7 @@ public static class OverlappingWfcSolver
                     {
                         if (pop == 0)
                         {
+                            LogEmptyCell(ws, model, pops, a2g, activeN, w, h, ai, observeSteps);
                             symbols = copyOutput ? new byte[gridN] : ws.OutputSymbols;
                             return false;
                         }
@@ -814,6 +818,25 @@ public static class OverlappingWfcSolver
             }
         }
         log.Record(model.PatternCount, w, h, new ContradictionEvent(gx, gy, q, fromX, fromY, fromPattern, side, step, ContradictionCause.Propagation));
+    }
+
+    /// <summary>
+    /// A cell found with no pattern left outside propagation (the observation loop's pop == 0 exits). AC-4
+    /// normally fails first, so these are rare, but the log should count every failed rollout. The last
+    /// pattern lost and its source are unknown here, so they are -1. <paramref name="ai"/> = -1 finds the
+    /// first emptied cell. Failure path only.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void LogEmptyCell(OverlappingWorkspace ws, OverlappingModel3x3 model, int[] pops, int[] a2g, int activeN, int w, int h, int ai, int step)
+    {
+        var log = ws.Contradictions;
+        if (log is null) return;
+        if (ai < 0)
+            for (int i = 0; i < activeN; i++)
+                if (pops[i] == 0) { ai = i; break; }
+        int x = -1, y = -1;
+        if (ai >= 0) { int gi = a2g[ai]; x = gi % w; y = gi / w; }
+        log.Record(model.PatternCount, w, h, new ContradictionEvent(x, y, -1, -1, -1, -1, -1, step, ContradictionCause.Propagation));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

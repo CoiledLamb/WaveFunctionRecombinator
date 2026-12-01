@@ -594,6 +594,50 @@ public static class SelfTest
             Check(wrap[0] && wrap[w - 1] && wrap[(h - 1) * w] && wrap[(h - 1) * w + (w - 1)], "periodic checks border cells through the wrap");
             Check(flat[1 * w + 1] && wrap[1 * w + 1], "interior agrees");
         }),
+        ("novel_mask_follows_n", () =>
+        {
+            // One odd pixel inside a blank 9x8: every N x N window holding it is new, so N*N anchor cells
+            // light up, all within N-1 of it. N=3 must be exactly the old 3x3 check.
+            const int w = 9, h = 8, px0 = 4, py0 = 3;
+            var blank = new byte[w * h];
+            var px = new byte[w * h];
+            px[py0 * w + px0] = 1;
+            foreach (int n in new[] { 2, 3, 4 })
+            {
+                var codes = WfrCompiler.CollectPatternCodes(blank, w, h, 1, periodicInput: true, patternSize: n);
+                Check(codes.Count == 1, $"n={n}: blank sample has one pattern, got {codes.Count}");
+                var mask = WfrCompiler.ComputeNovelPatternMask(px, w, h, codes, periodic: false, patternSize: n);
+                int lit = mask.Count(v => v);
+                Check(lit == n * n, $"n={n}: {n * n} windows hold the pixel, {lit} lit");
+                int a = PatternWindow.Anchor(n);
+                for (int i = 0; i < mask.Length; i++)
+                    if (mask[i])
+                    {
+                        int dx = i % w - px0, dy = i / w - py0;
+                        Check(dx >= a - n + 1 && dx <= a && dy >= a - n + 1 && dy <= a, $"n={n}: lit cell ({i % w},{i / w}) is an anchor of a window holding the pixel");
+                    }
+                // a sample that already has the odd pixel adds nothing new
+                var own = WfrCompiler.CollectPatternCodes(px, w, h, 1, periodicInput: true, patternSize: n);
+                Check(!WfrCompiler.ComputeNovelPatternMask(px, w, h, own, periodic: true, patternSize: n).Any(v => v), $"n={n}: a map's own patterns are never new");
+            }
+            var old = WfrCompiler.ComputeNovelPatternMask(px, w, h, WfrCompiler.Collect3x3Codes(blank, w, h, 1), periodic: false);
+            var viaN = WfrCompiler.ComputeNovelPatternMask(px, w, h, WfrCompiler.CollectPatternCodes(blank, w, h, 1, true, 3), periodic: false, patternSize: 3);
+            Check(old.AsSpan().SequenceEqual(viaN), "n=3 matches the old 3x3 check");
+        }),
+        ("preban_end_to_end_compile", () =>
+        {
+            // Full compile with periodic input off on a sample that has statically dead patterns. Without
+            // the tick-0 pre-ban these samples pass ~0% (#26); with it the original should pass most rolls.
+            var b = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "inputs", "sideview_platformer.png"), autoCropBorder: false);
+            var rep = StaticDeadPatterns.Analyze(b.Pixels, b.Width, b.Height, 1, false);
+            Check(rep.Summary.DeadPatterns > 0, $"fixture has dead patterns non-periodic ({rep.Summary.DeadPatterns})");
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("repair", 9, 45, null, null, null) with { PeriodicInput = false, Symmetry = 1 };
+            var r = WfrCompiler.Run(b, profile, iterations: 48, rolloutsPerCandidate: 8, quiet: true, confirmRollouts: 0, auditRollouts: 40);
+            var o = r.OriginalEval;
+            Check(o.Rolls == 40, $"original audited over 40 rolls ({o.Rolls})");
+            Check(o.Passes >= 28, $"original passes most rolls with pre-ban, got {o.Passes}/{o.Rolls}");
+            Check(r.FilledCells > 0, "search found elites");
+        }),
 
         // ---- #12 report rows -------------------------------------------------------------
         ("profile_error_lists_dungeon", () =>
