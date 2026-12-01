@@ -53,6 +53,8 @@ public static class StudioApi
         public int Confirm { get; set; } = 20;
         /// <summary>Fresh rolls per elite in the post-search audit (0 = skip).</summary>
         public int Audit { get; set; } = 100;
+        /// <summary>Candidates per streamed batch; 0 = this machine's default. Same seed + same batch = same maps.</summary>
+        public int Batch { get; set; } = 0;
     }
 
     /// <summary>Room-slice fields, read from the same body as <see cref="CompileRequestDto"/> (0 = auto).</summary>
@@ -666,7 +668,8 @@ public static class StudioApi
             confirmRollouts: Math.Clamp(req.Confirm, 0, 60),
             auditRollouts: auditRollouts,
             cancellationToken: cancellationToken,
-            extraParents: extraParents);
+            extraParents: extraParents,
+            streamBatch: Math.Clamp(req.Batch, 0, WfrCompiler.MaxStreamBatch));
         return res;
     }
 

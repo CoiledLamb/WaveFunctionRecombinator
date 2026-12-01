@@ -242,6 +242,20 @@ public static class SelfTest
             var cut = WfrCompiler.Run(bmp, profile, iterations: 48, rolloutsPerCandidate: 10, quiet: true, confirmRollouts: 0, auditRollouts: 0, zeroPassAbort: 2);
             Check(cut.TotalCollapses < full.TotalCollapses, $"abort saves rolls ({cut.TotalCollapses} vs {full.TotalCollapses})");
         }),
+        ("stream_batch_is_a_setting", () =>
+        {
+            // A streamed run's batch size used to come from the core count. Named explicitly, it is the
+            // same on every machine, so the same seed and batch give the same grid anywhere (web build).
+            var bmp = PngDecoder.LoadIndexedPng(Path.Combine(Root(), "inputs", "road_web_2color.png"), autoCropBorder: false);
+            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null);
+            WfrCompileResult Streamed(int batch) => WfrCompiler.Run(bmp, profile, iterations: 96, rolloutsPerCandidate: 2, quiet: true,
+                onProgress: _ => { }, confirmRollouts: 0, auditRollouts: 0, streamBatch: batch);
+            var a = Streamed(48);
+            Check(SameSlotsAndPixels(a, Streamed(48)), "same batch, same grid");
+            Check(SameSlotsAndPixels(Streamed(0), Streamed(WfrCompiler.DefaultStreamBatch)), "0 means the machine default");
+            Check(!SameSlotsAndPixels(a, Streamed(96)), "the batch size changes the grid, so it has to travel with a seed");
+            Check(Throws<ArgumentOutOfRangeException>(() => Streamed(WfrCompiler.MaxStreamBatch + 1)), "too big is refused");
+        }),
         ("golden_network_192", () =>
         {
             var r = RunNetwork192();
