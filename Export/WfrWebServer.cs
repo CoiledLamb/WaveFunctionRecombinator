@@ -109,6 +109,8 @@ public static class WfrWebServer
         public int[][] Palette { get; set; } = [];
         public int BgColor { get; set; } = 0;
         public bool[]? LockMask { get; set; }
+        /// <summary>Hand-edited copies of the input (same size and colors) that crossover may splice from (issue #4).</summary>
+        public int[][]? ExtraParents { get; set; }
         public string Profile { get; set; } = "repair";
         public int Symmetry { get; set; } = 8;
         public bool PeriodicInput { get; set; } = true;
@@ -807,6 +809,8 @@ public static class WfrWebServer
     /// Checks a request bitmap against its declared size and color count before it reaches the
     /// solver, which indexes by width/height and packs color indices into 4 bits.
     /// </summary>
+    private const int MaxExtraParents = 16;
+
     private static byte[] ToValidatedBitmap(int[]? values, int width, int height, int colorCount, int bgColor, string field)
     {
         if (width < 1 || height < 1 || (long)width * height > MaxSamplePixels)
@@ -899,6 +903,19 @@ public static class WfrWebServer
             ? req.LockMask
             : null;
 
+        // Copies equal to the input carry no edits, so they are dropped rather than sent as parents.
+        List<byte[]>? extraParents = null;
+        if (req.ExtraParents is { Length: > 0 })
+        {
+            if (req.ExtraParents.Length > MaxExtraParents)
+                throw new InvalidDataException($"At most {MaxExtraParents} extra parents, got {req.ExtraParents.Length}.");
+            for (int i = 0; i < req.ExtraParents.Length; i++)
+            {
+                var p = ToValidatedBitmap(req.ExtraParents[i], req.Width, req.Height, palette.Length, req.BgColor, $"extraParents[{i}]");
+                if (!p.AsSpan().SequenceEqual(pixels)) (extraParents ??= []).Add(p);
+            }
+        }
+
         int? maxDiffs = req.MaxDiffs > 0 ? req.MaxDiffs : null;
         var res = WfrCompiler.Run(
             bmp, profile, canyons,
@@ -910,7 +927,8 @@ public static class WfrWebServer
             onProgress: onProgress,
             confirmRollouts: Math.Clamp(req.Confirm, 0, 60),
             auditRollouts: auditRollouts,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            extraParents: extraParents);
         return res;
     }
 
@@ -1466,6 +1484,10 @@ public static class WfrWebServer
   .brush-bar .icon-btn { padding: 3px 6px; line-height: 1; }
   button.swatch.add { --sw: transparent; color: var(--muted); font-size: 0.8rem; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
   .save-btn.is-on { color: var(--seafoam); border-color: rgba(45, 212, 191, 0.46); }
+  .parent-strip { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; font-family: var(--mono); font-size: 0.72rem; color: var(--muted); }
+  .parent-strip .parent { position: relative; display: inline-block; }
+  .parent-strip canvas { display: block; image-rendering: pixelated; border: 1px solid rgba(234, 225, 202, 0.25); border-radius: 3px; }
+  .parent-strip .parent .save-btn { position: absolute; top: -6px; right: -6px; padding: 0 4px; font-size: 0.7rem; line-height: 1.2; }
   .size-panel { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; font-family: var(--mono); font-size: 0.72rem; color: var(--muted); }
   .size-panel .num { width: 64px; }
   .size-panel input { padding: 3px 22px 3px 6px; font-size: 0.72rem; }
@@ -1726,12 +1748,14 @@ public static class WfrWebServer
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px">
         <span class="hint" id="lockInfo">click or drag to lock pixels</span>
         <div style="display:flex;gap:5px;flex-shrink:0">
+          <button id="btnKeepParent" class="save-btn" title="keep these edits as a parent" aria-label="Keep these edits as a crossover parent"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7"/><path d="M12 12v5"/></svg></button>
           <button id="btnCanvasSize" class="save-btn" title="canvas size" aria-label="Canvas size" aria-expanded="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></svg></button>
           <button id="btnTilePreview" class="save-btn" title="wrap preview: off" aria-label="Wrap preview" aria-pressed="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg></button>
           <button id="btnSaveInput" class="save-btn" title="save sample (1:1 PNG)" aria-label="Save input sample PNG"></button>
           <button id="btnClearLock" style="padding:3px 9px;font-size:0.72rem">clear locks</button>
         </div>
       </div>
+      <div id="parentStrip" class="parent-strip" style="display:none"></div>
       <div id="sizePanel" class="size-panel" style="display:none">
         <label for="inCanvasW">w</label><input type="number" id="inCanvasW" min="3" max="128">
         <label for="inCanvasH">h</label><input type="number" id="inCanvasH" min="3" max="128">
@@ -1993,7 +2017,7 @@ function loadBitmapIntoEditor(b) {
   // Loading is an undo step like any edit, so a stray click on an example can't eat a drawing.
   if (currentBmp) pushUndo(editorSnapshot());
   // Copy the pixels: the brush edits in place, and example/snippet objects must stay as shipped.
-  currentBmp = { ...b, pixels: b.pixels.slice(), sourcePixels: b.pixels.slice() };
+  currentBmp = { ...b, pixels: b.pixels.slice(), sourcePixels: b.pixels.slice(), parents: [] };
   b = currentBmp;
   lockMask = new Array(b.width * b.height).fill(false);
   sel = null; lastEndIdx = -1; zoom = 1;
@@ -2119,6 +2143,7 @@ function drawLockEditor() {
   info.textContent = bits.join(', ');
   drawTilePreview();
   syncSizePanel();
+  renderParents();
   info.title = junctions && junctions.dead.size ? "red: a 3×3 here can't continue on some side, so solves stall on it"
     : seamShown.length ? 'dots: a 3×3 you painted here only exists where the edges wrap around' : '';
 }
@@ -2146,6 +2171,66 @@ function editDiff() {
   for (let i = 0; i < b.pixels.length; i++) if (b.pixels[i] !== b.sourcePixels[i]) out.push(i);
   return out;
 }
+
+// ---- crossover parents (#4) ------------------------------------------------------------------------
+// A kept parent is an overlay over the input: a color per painted cell, -1 elsewhere. Stored that way it
+// still lines up after more painting, a resize or a palette change. The array is replaced, never
+// mutated, so undo snapshots can hold it by reference.
+function parentPixels(ov) {
+  const px = currentBmp.pixels.slice();
+  for (let i = 0; i < ov.length; i++) if (ov[i] >= 0) px[i] = ov[i];
+  return px;
+}
+function keepParent() {
+  const b = currentBmp;
+  if (!b) return;
+  const diff = editDiff();
+  if (!diff.length) { setStatus('paint some edits first, then keep them as a parent.', true); return; }
+  pushUndo(editorSnapshot());
+  const ov = new Array(b.pixels.length).fill(-1);
+  for (const i of diff) ov[i] = b.pixels[i];
+  b.parents = [...(b.parents || []), ov];
+  b.pixels = b.sourcePixels.slice();
+  sel = null;
+  drawLockEditor();
+  scheduleJunctionCheck();
+  setStatus('kept as a parent. compile splices it in. ctrl+z to go back.');
+}
+function dropParent(k) {
+  pushUndo(editorSnapshot());
+  currentBmp.parents = currentBmp.parents.filter((_, j) => j !== k);
+  drawLockEditor();
+}
+function renderParents() {
+  const strip = document.getElementById('parentStrip');
+  const list = (currentBmp && currentBmp.parents) || [];
+  strip.style.display = list.length ? '' : 'none';
+  strip.textContent = '';
+  if (!list.length) return;
+  const lab = document.createElement('span');
+  lab.textContent = 'parents';
+  strip.appendChild(lab);
+  const w = currentBmp.width, h = currentBmp.height, s = Math.max(1, Math.floor(36 / Math.max(w, h)));
+  list.forEach((ov, k) => {
+    const wrap = document.createElement('span');
+    wrap.className = 'parent';
+    const c = document.createElement('canvas');
+    c.width = w * s; c.height = h * s;
+    c.title = `parent ${k + 1}: ${ov.filter(v => v >= 0).length} painted px`;
+    const g = c.getContext('2d'), px = parentPixels(ov);
+    for (let i = 0; i < px.length; i++) { g.fillStyle = rgb(currentBmp.palette, px[i]); g.fillRect((i % w) * s, Math.floor(i / w) * s, s, s); }
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'save-btn';
+    x.textContent = '×';
+    x.title = 'drop this parent';
+    x.setAttribute('aria-label', `Drop parent ${k + 1}`);
+    x.onclick = () => dropParent(k);
+    wrap.append(c, x);
+    strip.appendChild(wrap);
+  });
+}
+document.getElementById('btnKeepParent').onclick = keepParent;
 
 function renderSwatches() {
   const box = document.getElementById('swatches');
@@ -2190,12 +2275,13 @@ function removeColor(k) {
   const b = currentBmp;
   if (b.palette.length <= 2) { setStatus('a sample needs at least 2 colors.', true); return; }
   if (k === (b.bgColor ?? 0)) { setStatus("that's the background color, so it stays.", true); return; }
-  if (b.pixels.includes(k) || (b.sourcePixels && b.sourcePixels.includes(k))) { setStatus('that color is still used on the canvas.', true); return; }
+  if (b.pixels.includes(k) || (b.sourcePixels && b.sourcePixels.includes(k)) || (b.parents || []).some(ov => ov.includes(k))) { setStatus('that color is still used on the canvas.', true); return; }
   pushUndo(editorSnapshot());
   const shift = v => v > k ? v - 1 : v;
   b.palette = b.palette.filter((_, j) => j !== k);
   b.pixels = b.pixels.map(shift);
   if (b.sourcePixels) b.sourcePixels = b.sourcePixels.map(shift);
+  if (b.parents) b.parents = b.parents.map(ov => ov.map(shift));
   b.bgColor = shift(b.bgColor ?? 0);
   if (brushColor === k) brushColor = b.palette.findIndex((_, j) => j !== b.bgColor);
   else brushColor = shift(brushColor);
@@ -2284,7 +2370,8 @@ function resizeCanvas(w, h) {
   };
   const pixels = fit(b.pixels, bg), source = b.sourcePixels ? fit(b.sourcePixels, bg) : pixels.slice();
   lockMask = fit(lockMask, false);
-  Object.assign(b, { width: w, height: h, pixels, sourcePixels: source });
+  const parents = (b.parents || []).map(ov => fit(ov, -1)).filter(ov => ov.some(v => v >= 0));
+  Object.assign(b, { width: w, height: h, pixels, sourcePixels: source, parents });
   sel = null; lastEndIdx = -1; junctions = null; zoom = 1;
   drawLockEditor();
   scheduleJunctionCheck();
@@ -2463,13 +2550,13 @@ function moveSelectionPreview(dx, dy) {
 // Palette, size and source are replaced (never mutated) by edits, so keeping references is enough.
 function editorSnapshot() {
   const b = currentBmp;
-  return { bmp: b, pixels: b.pixels.slice(), lock: lockMask.slice(), palette: b.palette, width: b.width, height: b.height, source: b.sourcePixels, bg: b.bgColor };
+  return { bmp: b, pixels: b.pixels.slice(), lock: lockMask.slice(), palette: b.palette, width: b.width, height: b.height, source: b.sourcePixels, bg: b.bgColor, parents: b.parents };
 }
 function restoreSnapshot(s) {
   const paletteChanged = s.bmp !== currentBmp || s.palette !== currentBmp.palette;
   if (s.bmp !== currentBmp || s.width !== currentBmp.width || s.height !== currentBmp.height) { sel = null; lastEndIdx = -1; zoom = 1; }
   currentBmp = s.bmp;
-  Object.assign(currentBmp, { pixels: s.pixels, palette: s.palette, width: s.width, height: s.height, sourcePixels: s.source, bgColor: s.bg });
+  Object.assign(currentBmp, { pixels: s.pixels, palette: s.palette, width: s.width, height: s.height, sourcePixels: s.source, bgColor: s.bg, parents: s.parents });
   lockMask = s.lock;
   if (paletteChanged) setColorOptions(currentBmp.palette);
   document.getElementById('selBg').value = String(currentBmp.bgColor ?? 0);
@@ -3137,6 +3224,7 @@ document.getElementById('btnRun').onclick = async () => {
       palette: currentBmp.palette,
       bgColor: currentBmp.bgColor,
       lockMask: lockMask,
+      extraParents: (currentBmp.parents || []).map(parentPixels),
       profile: document.getElementById('selProfile').value,
       symmetry: Number(document.getElementById('selSym').value),
       periodicInput: document.getElementById('chkPerIn').checked,
