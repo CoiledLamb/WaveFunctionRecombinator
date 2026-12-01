@@ -67,3 +67,63 @@ jobs:
           path: output/
           if-no-files-found: ignore
           retention-days: 7
+
+  # TEMPORARY (pr #36): run two of our exports through Maxim Gumin's own WaveFunctionCollapse once.
+  # Pinned to his commit so his changes can't move this. Remove before merge.
+  gumin:
+    name: gumin round trip
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            9.0.x
+            10.0.x
+      - name: Export two samples
+        run: |
+          dotnet build WfrQud.csproj -c Release
+          dotnet run --project WfrQud.csproj -c Release --no-build -- export --input inputs/road_web_2color.png --profile network --out ex/road
+          dotnet run --project WfrQud.csproj -c Release --no-build -- export --input inputs/sideview_platformer.png --profile repair --sym 2 --periodic-input false --ground 1 --out ex/side
+          cat ex/road/*.samples.xml ex/side/*.samples.xml
+      - name: Run Gumin's WaveFunctionCollapse on them
+        run: |
+          git clone -q https://github.com/mxgmn/WaveFunctionCollapse wfc
+          git -C wfc checkout -q de7d22e705e816b62b4d613199d0463820fcaef3
+          cp ex/road/samples/*.png ex/side/samples/*.png wfc/samples/
+          {
+            echo '<samples>'
+            grep -h '<overlapping' ex/road/*.samples.xml ex/side/*.samples.xml | sed 's|/>| screenshots="5"/>|'
+            echo '</samples>'
+          } > wfc/samples.xml
+          cat wfc/samples.xml
+          cd wfc && dotnet run -c Release 2>&1 | tee ../gumin.log
+          ls -la output
+      - name: Check his outputs use only our colors
+        run: |
+          pip install -q pillow
+          python3 - <<'PY'
+          import glob, os
+          from PIL import Image
+          bad = 0
+          for name in ['road_web_2color', 'sideview_platformer']:
+              src = set(Image.open(f'wfc/samples/{name}.png').convert('RGB').getdata())
+              outs = sorted(glob.glob(f'wfc/output/{name}-*.png'))
+              print(f'{name}: {len(outs)} outputs, sample colors {sorted(src)}')
+              if not outs: bad += 1
+              for o in outs:
+                  im = Image.open(o).convert('RGB')
+                  extra = set(im.getdata()) - src
+                  print(f'  {os.path.basename(o)} {im.size} {"ok" if not extra else "colors not in sample: " + str(sorted(extra)[:5])}')
+                  bad += bool(extra)
+          raise SystemExit(1 if bad else 0)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gumin-round-trip
+          path: |
+            wfc/output/
+            wfc/samples.xml
+            gumin.log
