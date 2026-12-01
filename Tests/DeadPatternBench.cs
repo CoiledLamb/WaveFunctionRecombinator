@@ -51,7 +51,7 @@ public static class DeadPatternBench
 
         // Bigger, realistic maps: WFC outputs of the archipelago sample (what an uploaded image might look like).
         var arch = inputs.First(b => b.Name == "archipelago_4color");
-        var archModel = OverlappingModel3x3.Compile(arch.Pixels, arch.Width, arch.Height, arch.Palette.Length, 0, true, 8)!;
+        var archModel = OverlappingModelNxN.Compile(arch.Pixels, arch.Width, arch.Height, arch.Palette.Length, 0, true, 8)!;
         IndexedBitmap Generated(int size)
         {
             var sws = new OverlappingWorkspace();
@@ -76,9 +76,9 @@ public static class DeadPatternBench
                 {
                     var s = StaticDeadPatterns.Summarize(b.Pixels, b.Width, b.Height, 0, 0, b.Width, b.Height, sym, per, ws);
                     double check = MedianUs(() => StaticDeadPatterns.Summarize(b.Pixels, b.Width, b.Height, 0, 0, b.Width, b.Height, sym, per, ws), budget);
-                    string compile = OverlappingModel3x3.Compile(b.Pixels, b.Width, b.Height, 16, 0, per, sym) is null
+                    string compile = OverlappingModelNxN.Compile(b.Pixels, b.Width, b.Height, 16, 0, per, sym) is null
                         ? "over cap"
-                        : Us(MedianUs(() => OverlappingModel3x3.Compile(b.Pixels, b.Width, b.Height, 16, 0, per, sym), budget));
+                        : Us(MedianUs(() => OverlappingModelNxN.Compile(b.Pixels, b.Width, b.Height, 16, 0, per, sym), budget));
                     Console.WriteLine($"{b.Name,-22} {b.Width + "x" + b.Height,7} {sym,3} {per,5} {s.PatternCount,8} {s.DeadPatterns,5} {s.SeamOnlyPatterns,5} {Us(check),10} {compile,10}");
                 }
 
@@ -123,7 +123,7 @@ public static class DeadPatternBench
         Console.WriteLine();
         Console.WriteLine("4) solver hook overhead: SolveOpen 48x32, road_web_2color periodic sym 8 (all rolls succeed or fail the same way)");
         var road = inputs.First(b => b.Name == "road_web_2color");
-        var roadModel = OverlappingModel3x3.Compile(road.Pixels, road.Width, road.Height, road.Palette.Length, 0, true, 8)!;
+        var roadModel = OverlappingModelNxN.Compile(road.Pixels, road.Width, road.Height, road.Palette.Length, 0, true, 8)!;
         foreach (var (label, make) in new (string, Func<OverlappingWorkspace>)[]
         {
             ("no log, no pre-ban", () => new OverlappingWorkspace { PreBanDeadPatterns = false }),
@@ -143,7 +143,7 @@ public static class DeadPatternBench
         foreach (var b in inputs)
             foreach (int sym in new[] { 8, 1 })
             {
-                var m = OverlappingModel3x3.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, false, sym);
+                var m = OverlappingModelNxN.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, false, sym);
                 if (m is null) continue;
                 int dead = StaticDeadPatterns.AnalyzeModel(m).Count(x => x != 0);
                 var res = new string[2];

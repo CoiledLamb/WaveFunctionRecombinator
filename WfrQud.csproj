@@ -12,6 +12,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- the engine lives in its own library (Wfr.Core/), kept out of this project's default globs -->
+    <Compile Remove="Wfr.Core\**" />
+    <None Remove="Wfr.Core\**" />
+    <EmbeddedResource Remove="Wfr.Core\**" />
+    <ProjectReference Include="Wfr.Core\Wfr.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="assets\**\*.*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <None Include="inputs\*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <None Include="presets\**\*.*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />

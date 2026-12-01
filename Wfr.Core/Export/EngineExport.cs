@@ -5,7 +5,7 @@ using WfrQud.Core;
 namespace WfrQud.Export;
 
 /// <summary>
-/// One-click engine exports (issue #19): a precompiled model JSON (<see cref="OverlappingModel3x3.ToModelJson"/>)
+/// One-click engine exports (issue #19): a precompiled model JSON (<see cref="OverlappingModelNxN.ToModelJson"/>)
 /// and a samples.xml for Maxim Gumin's WaveFunctionCollapse, packed with the sample PNG it loads.
 /// </summary>
 public static class EngineExport
@@ -65,9 +65,9 @@ public static class EngineExport
         int outW = Math.Clamp(r.OutWidth, MinOutSize, MaxOutSize), outH = Math.Clamp(r.OutHeight, MinOutSize, MaxOutSize);
         bool clamped = outW != r.OutWidth || outH != r.OutHeight;
         r = r with { OutWidth = outW, OutHeight = outH };
-        var model = OverlappingModel3x3.Compile(r.Pixels, r.Width, r.Height, r.Palette.Length, r.BgColor,
+        var model = OverlappingModelNxN.Compile(r.Pixels, r.Width, r.Height, r.Palette.Length, r.BgColor,
             periodicInput: r.PeriodicInput, symmetry: r.Symmetry, requireSolidBg: false, patternSize: r.PatternSize)
-            ?? throw new InvalidOperationException($"no model: the sample has no patterns or more than {OverlappingModel3x3.MaxPatterns}");
+            ?? throw new InvalidOperationException($"no model: the sample has no patterns or more than {OverlappingModelNxN.MaxPatterns}");
 
         var info = new ModelExportInfo(name, r.Symmetry, r.PeriodicInput,
             r.Palette.Select(PaletteHex).ToArray(),

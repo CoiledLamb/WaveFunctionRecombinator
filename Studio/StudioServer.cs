@@ -426,7 +426,7 @@ public static class WfrWebServer
                 var sw = Stopwatch.StartNew();
                 var pal = ToValidatedPalette(req.Palette);
                 var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, pal.Length, req.BgColor, "pixels");
-                var model = OverlappingModel3x3.Compile(
+                var model = OverlappingModelNxN.Compile(
                     pixels, req.Width, req.Height, pal.Length, (byte)req.BgColor,
                     periodicInput: req.PeriodicInput, symmetry: req.Symmetry, patternSize: req.PatternSize)
                     ?? throw new InvalidOperationException("Failed to compile the WFC model.");
@@ -475,7 +475,7 @@ public static class WfrWebServer
                 int mh = Math.Clamp(req.MapH, 12, 64);
                 var curMap = ToValidatedBitmap(req.CurrentMap, mw, mh, req.ColorCount, req.BgColor, "currentMap");
 
-                var model = OverlappingModel3x3.Compile(
+                var model = OverlappingModelNxN.Compile(
                     samplePx, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
                     periodicInput: req.PeriodicInput, symmetry: req.Symmetry, patternSize: req.PatternSize)
                     ?? throw new InvalidOperationException("Failed to compile the WFC model.");
@@ -538,7 +538,7 @@ public static class WfrWebServer
                 var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, req.ColorCount, req.BgColor, "pixels");
                 int count = Math.Clamp(req.Count, 1, 8);
 
-                var model = OverlappingModel3x3.Compile(
+                var model = OverlappingModelNxN.Compile(
                     pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
                     periodicInput: req.PeriodicInput, symmetry: req.Symmetry, patternSize: req.PatternSize)
                     ?? throw new InvalidOperationException("Failed to compile the WFC model from bitmap.");

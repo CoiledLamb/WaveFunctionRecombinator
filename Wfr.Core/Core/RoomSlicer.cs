@@ -119,7 +119,7 @@ public static class RoomSlicer
                 var r = rects[i];
                 var s = StaticDeadPatterns.Summarize(bitmap, width, height, r.X, r.Y, r.W, r.H,
                     opt.Symmetry, periodicInput: false, ws, opt.PatternSize);
-                if (s.Clean && s.PatternCount >= opt.MinPatterns && s.PatternCount < OverlappingModel3x3.MaxPatterns
+                if (s.Clean && s.PatternCount >= opt.MinPatterns && s.PatternCount < OverlappingModelNxN.MaxPatterns
                     && HasTwoColors(bitmap, width, r))
                 {
                     patterns[i] = s.PatternCount;
@@ -219,7 +219,7 @@ public static class RoomSlicer
     public static (PassRange Pass, byte[] Pixels) Measure(byte[] bitmap, int width, RoomRect r, int colorCount, byte bgColor, RoomSliceOptions opt, ParallelOptions? po = null)
     {
         var px = Crop(bitmap, width, r);
-        var model = OverlappingModel3x3.Compile(px, r.W, r.H, colorCount, bgColor,
+        var model = OverlappingModelNxN.Compile(px, r.W, r.H, colorCount, bgColor,
             periodicInput: false, symmetry: opt.Symmetry, patternSize: opt.PatternSize);
         if (model is null) return (PassStats.Wilson(0, 0), px);
 

@@ -22,7 +22,7 @@ namespace WfrQud.Core;
 /// else, plus everything that only leads into them.</item>
 /// </list>
 ///
-/// Pattern ids follow <see cref="OverlappingModel3x3.Compile(byte[],int,int,int,byte,bool,int,bool)"/>'s
+/// Pattern ids follow <see cref="OverlappingModelNxN.Compile(byte[],int,int,int,byte,bool,int,bool)"/>'s
 /// numbering exactly when the whole bitmap is analysed with the same symmetry and periodic setting, so
 /// runtime pattern ids (e.g. from <see cref="ContradictionLog"/>) can be mapped back to sample pixels.
 ///
@@ -71,7 +71,7 @@ public static class StaticDeadPatterns
     /// pruning round it died in (1 = no neighbor at all in some direction). No source coordinates: the
     /// model does not keep them. Use <see cref="Analyze"/> on the same bitmap for those.
     /// </summary>
-    public static byte[] AnalyzeModel(OverlappingModel3x3 model)
+    public static byte[] AnalyzeModel(OverlappingModelNxN model)
     {
         int n = model.PatternCount;
         var count = (short[])model.InitialCompatTemplate.Clone();
@@ -131,7 +131,7 @@ public static class StaticDeadPatterns
             return;
         }
 
-        // ---- 1. extract patterns, same order and ids as OverlappingModel3x3.Compile --------------
+        // ---- 1. extract patterns, same order and ids as OverlappingModelNxN.Compile --------------
         Span<byte> buf = stackalloc byte[16];
         Span<ulong> codes = stackalloc ulong[8];
         Span<int> variantIds = stackalloc int[8];
@@ -243,7 +243,7 @@ public sealed class DeadPatternReport
     /// True when this report's pattern ids are the model's pattern ids (same bitmap, symmetry and
     /// periodic setting, whole image, under the model's pattern cap).
     /// </summary>
-    public bool IsAlignedWith(OverlappingModel3x3 model)
+    public bool IsAlignedWith(OverlappingModelNxN model)
     {
         if (model.PatternCount != Codes.Length || model.PatternSize != PatternSize) return false;
         for (int i = 0; i < Codes.Length; i++)

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The engine: solver, compiler, scoring, dead-pattern check, room slicer, exports and the
+    transport-free studio api. No HTTP, no UI, no console host, so it builds unchanged for
+    .NET WebAssembly (issue #19, web build).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RootNamespace>WfrQud</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- selftests (Tests/, built into WfrQud) poke at engine internals -->
+    <InternalsVisibleTo Include="WfrQud" />
+  </ItemGroup>
+
+</Project>

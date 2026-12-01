@@ -420,7 +420,7 @@ if (mode == "compile")
         // Bottom row: [Solved Sample w/ red pixel diffs] -> [Full-size After Collapse w/ red outlines on cells using newly-invented 3x3 patterns!]
         if (best.Eval.SamplePixels.Length > 0)
         {
-            var origModel = OverlappingModel3x3.Compile(
+            var origModel = OverlappingModelNxN.Compile(
                 res.Original.Pixels, res.Original.Width, res.Original.Height,
                 res.Original.Palette.Length, res.Original.BackgroundColorIndex,
                 periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false, patternSize: profile.PatternSize);

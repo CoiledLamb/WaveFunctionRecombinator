@@ -97,7 +97,7 @@ public static class PatternSizeTests
             foreach (int n in new[] { 0, 1, 5 })
             {
                 bool threw = false;
-                try { OverlappingModel3x3.Compile(new byte[16], 4, 4, 2, 0, true, 1, false, n); }
+                try { OverlappingModelNxN.Compile(new byte[16], 4, 4, 2, 0, true, 1, false, n); }
                 catch (ArgumentOutOfRangeException) { threw = true; }
                 Check(threw, $"n={n} rejected");
             }
@@ -109,7 +109,7 @@ public static class PatternSizeTests
                     foreach (bool per in new[] { true, false })
                     {
                         var b = Load(file);
-                        var m = OverlappingModel3x3.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, true, sym, false, n);
+                        var m = OverlappingModelNxN.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, true, sym, false, n);
                         if (m is null) continue; // over the pattern cap
                         Check(m.PatternSize == n, "model keeps N");
                         var rep = StaticDeadPatterns.Analyze(b.Pixels, b.Width, b.Height, sym, true, patternSize: n);
@@ -138,7 +138,7 @@ public static class PatternSizeTests
                     foreach (int sym in new[] { 1, 8 })
                     {
                         var b = Load(file);
-                        var m = OverlappingModel3x3.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, false, sym, false, n);
+                        var m = OverlappingModelNxN.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, false, sym, false, n);
                         if (m is null) continue;
                         var rep = StaticDeadPatterns.Analyze(b.Pixels, b.Width, b.Height, sym, false, patternSize: n);
                         Check(rep.IsAlignedWith(m), $"{file} n={n} sym={sym}: aligned");
@@ -164,7 +164,7 @@ public static class PatternSizeTests
             var b = Load("presets/warren_snippets/cluster_01_20x13.png");
             foreach (int n in new[] { 2, 4 })
             {
-                var m = OverlappingModel3x3.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, true, 8, true, n);
+                var m = OverlappingModelNxN.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, true, 8, true, n);
                 Check(m is not null && m.SolidBgPatternId >= 0, $"n={n}: has a solid background pattern");
                 var ws = new OverlappingWorkspace();
                 int pass = 0;

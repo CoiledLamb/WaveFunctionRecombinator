@@ -30,7 +30,7 @@ public static class EntropyBench
         foreach (var c in cases)
         {
             var bmp = PngDecoder.LoadIndexedPng(Path.Combine(root, c.File), autoCropBorder: false);
-            var model = OverlappingModel3x3.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, bmp.BackgroundColorIndex, true, c.Sym)!;
+            var model = OverlappingModelNxN.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, bmp.BackgroundColorIndex, true, c.Sym)!;
             var best = new double[2];
             var passes = new int[2];
             best[0] = best[1] = double.MaxValue;

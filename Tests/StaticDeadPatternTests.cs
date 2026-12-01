@@ -54,7 +54,7 @@ public static class StaticDeadPatternTests
                 foreach (int sym in new[] { 1, 8 })
                     foreach (bool per in new[] { true, false })
                     {
-                        var model = OverlappingModel3x3.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, bmp.BackgroundColorIndex, per, sym);
+                        var model = OverlappingModelNxN.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, bmp.BackgroundColorIndex, per, sym);
                         if (model is null) continue; // over the pattern cap
                         var rep = StaticDeadPatterns.Analyze(bmp.Pixels, bmp.Width, bmp.Height, sym, per);
                         Check(rep.IsAlignedWith(model), $"{bmp.Name} sym={sym} per={per}: ids differ from Compile");
@@ -134,7 +134,7 @@ public static class StaticDeadPatternTests
         ("prebans_noop_on_periodic_input", () =>
         {
             var bmp = Inputs().First(b => b.Name == "road_web_2color");
-            var model = OverlappingModel3x3.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: true, symmetry: 8)!;
+            var model = OverlappingModelNxN.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: true, symmetry: 8)!;
             var wsA = new OverlappingWorkspace { PreBanDeadPatterns = false };
             var wsB = new OverlappingWorkspace { PreBanDeadPatterns = true };
             for (ulong seed = 1; seed <= 20; seed++)
@@ -149,7 +149,7 @@ public static class StaticDeadPatternTests
         {
             Check(new OverlappingWorkspace().PreBanDeadPatterns, "default workspace pre-bans");
             var bmp = Inputs().First(b => b.Name == "archipelago_4color");
-            var model = OverlappingModel3x3.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: false, symmetry: 8)!;
+            var model = OverlappingModelNxN.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: false, symmetry: 8)!;
             var ws = new OverlappingWorkspace();
             int pass = 0;
             for (ulong seed = 1; seed <= 20; seed++)
@@ -162,7 +162,7 @@ public static class StaticDeadPatternTests
         ("contradiction_log_one_per_failure", () =>
         {
             var bmp = Inputs().First(b => b.Name == "archipelago_4color");
-            var model = OverlappingModel3x3.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: false, symmetry: 1)!;
+            var model = OverlappingModelNxN.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: false, symmetry: 1)!;
             var log = new ContradictionLog();
             var ws = new OverlappingWorkspace { Contradictions = log, PreBanDeadPatterns = false };
             int fails = 0;
@@ -191,7 +191,7 @@ public static class StaticDeadPatternTests
         ("contradiction_log_same_outputs", () =>
         {
             var bmp = Inputs().First(b => b.Name == "archipelago_4color");
-            var model = OverlappingModel3x3.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: false, symmetry: 1)!;
+            var model = OverlappingModelNxN.Compile(bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette.Length, 0, periodicInput: false, symmetry: 1)!;
             var wsA = new OverlappingWorkspace();
             var wsB = new OverlappingWorkspace { Contradictions = new ContradictionLog() };
             for (ulong seed = 1; seed <= 30; seed++)
