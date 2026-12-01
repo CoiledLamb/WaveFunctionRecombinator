@@ -2196,10 +2196,14 @@ function keepParent() {
   scheduleJunctionCheck();
   setStatus('kept as a parent. compile splices it in. ctrl+z to go back.');
 }
-function dropParent(k) {
+// Un-keeping is the reverse of keeping: the parent's edits go back onto the canvas, so nothing is lost.
+function unkeepParent(k) {
+  const b = currentBmp, ov = b.parents[k];
   pushUndo(editorSnapshot());
-  currentBmp.parents = currentBmp.parents.filter((_, j) => j !== k);
+  b.pixels = parentPixels(ov);
+  b.parents = b.parents.filter((_, j) => j !== k);
   drawLockEditor();
+  scheduleJunctionCheck();
 }
 function renderParents() {
   const strip = document.getElementById('parentStrip');
@@ -2223,9 +2227,9 @@ function renderParents() {
     x.type = 'button';
     x.className = 'save-btn';
     x.textContent = '×';
-    x.title = 'drop this parent';
-    x.setAttribute('aria-label', `Drop parent ${k + 1}`);
-    x.onclick = () => dropParent(k);
+    x.title = 'put back on the canvas';
+    x.setAttribute('aria-label', `Put parent ${k + 1} back on the canvas`);
+    x.onclick = () => unkeepParent(k);
     wrap.append(c, x);
     strip.appendChild(wrap);
   });
