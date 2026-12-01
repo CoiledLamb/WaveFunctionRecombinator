@@ -2323,7 +2323,7 @@ function drawRooms(ctx, px) {
   const red = css.getPropertyValue('--red').trim() || '#ff5a43';
   const lw = Math.max(1.5, Math.min(3, px / 6));
   liveRooms().forEach((r, k) => {
-    strokeRoom(ctx, px, r, k === roomHover ? '#eae1ca' : r.risky ? risk : ok, r.risky, k === roomHover ? lw + 1 : lw);
+    strokeRoom(ctx, px, r, k === roomHover || r.pending ? '#eae1ca' : r.risky ? risk : ok, r.risky, k === roomHover ? lw + 1 : lw);
     for (const i of r.dead || []) {
       const cx = (i % currentBmp.width + 0.5) * px, cy = (Math.floor(i / currentBmp.width) + 0.5) * px;
       ctx.beginPath(); ctx.arc(cx, cy, px * 0.2, 0, Math.PI * 2);
@@ -2421,18 +2421,21 @@ function stopSlice() {
   postApi('/api/slice-stop', '{}').catch(() => {});
   return true;
 }
-async function sliceRooms() {
-  if (stopSlice()) return;
+// opts.box checks that box instead of the selection; opts.noUndo when the caller already pushed the step.
+async function sliceRooms(opts = {}) {
+  if (stopSlice() && !opts.box) return;
   const b = currentBmp;
   if (!b) return;
   // Each slice (or box check) is one undo step: ctrl+z puts the rooms back as they were.
-  pushUndo(editorSnapshot());
-  const box = sel ? selRect() : null;
+  if (!opts.noUndo) pushUndo(editorSnapshot());
+  const box = opts.box || (sel ? selRect() : null);
   // A hand-picked box replaces any room it overlaps; a full slice keeps hand-picked rooms and redoes the rest.
   const manual = liveRooms().filter(r => r.manual && !(box && overlaps(r, box)));
   const payload = { name: b.name, width: b.width, height: b.height, pixels: b.pixels, palette: b.palette, bgColor: b.bgColor ?? 0, ...sliceSettings(),
     rect: box ? [box.x, box.y, box.w, box.h] : null, reserved: box ? null : manual.map(r => [r.x, r.y, r.w, r.h]) };
   const snapshot = b.pixels.slice();
+  // A checked box takes the strip slot of the first room it replaces (a dragged room stays in place).
+  let slot = box ? liveRooms().findIndex(r => overlaps(r, box)) : -1;
   b.rooms = box ? liveRooms().filter(r => !overlaps(r, box)) : manual;
   sel = null;
   drawLockEditor();
@@ -2464,7 +2467,11 @@ async function sliceRooms() {
         const r = { x: m.x, y: m.y, w: m.w, h: m.h, pass: m.pass, risky: m.type === 'skip', manual: !!box, dead: m.dead || [] };
         r.px = [];
         for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) r.px.push(snapshot[y * b.width + x]);
-        if (currentBmp === b && sliceCtl === ctl) { b.rooms = [...(b.rooms || []), r]; found++; drawLockEditor(); }
+        if (currentBmp === b && sliceCtl === ctl) {
+          const list = [...(b.rooms || [])];
+          list.splice(slot >= 0 ? slot : list.length, 0, r);
+          b.rooms = list; found++; drawLockEditor();
+        }
       }
     }
     if (currentBmp === b) setStatus(stopped ? 'slicing stopped.' : box ? '' : found ? '' : 'no rooms found at these settings.');
@@ -2477,7 +2484,53 @@ async function sliceRooms() {
   }
 }
 function overlaps(a, b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
-document.getElementById('btnSlice').onclick = sliceRooms;
+document.getElementById('btnSlice').onclick = () => sliceRooms();
+
+// Select tool: dragging a room's edge (or corner) moves that cut; the room is re-checked on release.
+let roomDrag = null;
+function canvasCellF(e) {
+  const c = lockCanvas, r = c.getBoundingClientRect(), px = Number(c.dataset.px || 14);
+  return [(e.clientX - r.left - c.clientLeft) * (c.width / (c.clientWidth || r.width)) / px,
+          (e.clientY - r.top - c.clientTop) * (c.height / (c.clientHeight || r.height)) / px];
+}
+function roomEdgeAt(e) {
+  const [fx, fy] = canvasCellF(e), t = 0.35;
+  let best = null, bestD = t;
+  for (const r of liveRooms()) {
+    if (fx < r.x - t || fx > r.x + r.w + t || fy < r.y - t || fy > r.y + r.h + t) continue;
+    const d = { l: Math.abs(fx - r.x), r: Math.abs(fx - (r.x + r.w)), t: Math.abs(fy - r.y), b: Math.abs(fy - (r.y + r.h)) };
+    const sides = Object.keys(d).filter(k => d[k] < t);
+    if (!sides.length) continue;
+    const m = Math.min(...sides.map(k => d[k]));
+    if (m < bestD || !best) { best = { room: r, sides: sides.filter(k => !(k === 'r' && sides.includes('l')) && !(k === 'b' && sides.includes('t'))) }; bestD = m; }
+  }
+  return best;
+}
+function edgeCursor(sides) {
+  const h = sides.includes('l') || sides.includes('r'), v = sides.includes('t') || sides.includes('b');
+  if (h && v) return (sides.includes('l') === sides.includes('t')) ? 'nwse-resize' : 'nesw-resize';
+  return h ? 'ew-resize' : 'ns-resize';
+}
+function dragRoomEdge(e) {
+  const d = roomDrag, b = currentBmp, [fx, fy] = canvasCellF(e);
+  const minSide = Math.max(3, Number(document.getElementById('selN').value) || 3);
+  const o = d.orig;
+  let x0 = o.x, y0 = o.y, x1 = o.x + o.w, y1 = o.y + o.h;
+  const gx = Math.round(fx), gy = Math.round(fy);
+  if (d.sides.includes('l')) x0 = Math.max(0, Math.min(gx, x1 - minSide));
+  if (d.sides.includes('r')) x1 = Math.min(b.width, Math.max(gx, x0 + minSide));
+  if (d.sides.includes('t')) y0 = Math.max(0, Math.min(gy, y1 - minSide));
+  if (d.sides.includes('b')) y1 = Math.min(b.height, Math.max(gy, y0 + minSide));
+  const next = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  const cur = d.room;
+  if (next.x === cur.x && next.y === cur.y && next.w === cur.w && next.h === cur.h) return;
+  if (b.rooms.some(r => r !== cur && overlaps(r, next))) return;   // cuts stop at the neighbor's edge
+  const moved = { ...cur, ...next, pass: null, risky: false, dead: [], manual: true, pending: true };
+  moved.px = roomCrop(moved);
+  b.rooms = b.rooms.map(r => r === cur ? moved : r);
+  d.room = moved;
+  drawLockEditor();
+}
 
 // What compile sends. Parents are scored against the input, so a blank input would just win as itself:
 // when the canvas is one color, parent 1 becomes the input and the rest are spliced into it.
@@ -2967,6 +3020,8 @@ lockCanvas.onmousedown = e => {
   e.preventDefault();
   if (brushMode === 'select') {
     const [x, y] = cellXY(i);
+    const edge = !e.shiftKey && roomEdgeAt(e);
+    if (edge) { roomDrag = { room: edge.room, orig: { ...edge.room }, sides: edge.sides, base: editorSnapshot() }; return; }
     if (insideSel(x, y) && !e.shiftKey) selDrag = { move: true, sx: x, sy: y, rect: selRect(), base: editorSnapshot(), moved: false };
     else { sel = { x0: x, y0: y, x1: x, y1: y }; selDrag = { move: false }; drawLockEditor(); }
     return;
@@ -3113,7 +3168,12 @@ lockCanvas.onmousemove = e => {
     const i = canvasPixelFromEvent(e);
     if (i < 0) return;
     const [x, y] = cellXY(i);
-    if (!selDrag) { lockCanvas.style.cursor = insideSel(x, y) ? 'move' : ''; return; }
+    if (roomDrag) { dragRoomEdge(e); return; }
+    if (!selDrag) {
+      const edge = roomEdgeAt(e);
+      lockCanvas.style.cursor = edge ? edgeCursor(edge.sides) : insideSel(x, y) ? 'move' : '';
+      return;
+    }
     if (selDrag.move) {
       const dx = x - selDrag.sx, dy = y - selDrag.sy;
       if (!dx && !dy && !selDrag.moved) return;
@@ -3149,6 +3209,14 @@ window.onmouseup = () => {
     scheduleJunctionCheck();
   }
   selDrag = null;
+  if (roomDrag) {
+    const d = roomDrag;
+    roomDrag = null;
+    if (d.room !== d.orig && d.room.pending) {
+      pushUndo(d.base);
+      sliceRooms({ box: { x: d.room.x, y: d.room.y, w: d.room.w, h: d.room.h }, noUndo: true });
+    }
+  }
   if (painting && lastBrushIdx >= 0) lastEndIdx = lastBrushIdx;
   painting = false; strokeSnap = null; lastBrushIdx = -1;
 };
