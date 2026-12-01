@@ -129,9 +129,6 @@ public static class WfrWebServer
         public int MaxDiffs { get; set; } = 0;
         public int GenW { get; set; } = 44;
         public int GenH { get; set; } = 30;
-        public string? HostpoolDir { get; set; }
-        /// <summary>Carve into canyon masks instead of an open rectangle (wall-rim profiles only).</summary>
-        public bool Canyon { get; set; } = false;
         /// <summary>Fresh rolls a candidate must win again on before it takes a grid slot (0 = off).</summary>
         public int Confirm { get; set; } = 20;
         /// <summary>Fresh rolls per elite in the post-search audit (0 = skip).</summary>
@@ -160,8 +157,6 @@ public static class WfrWebServer
         public int GenW { get; set; } = 44;
         public int GenH { get; set; } = 30;
         public int Count { get; set; } = 4;
-        public string? HostpoolDir { get; set; }
-        public bool Canyon { get; set; } = false;
     }
 
     public sealed class TraceRequestDto
@@ -251,7 +246,7 @@ public static class WfrWebServer
         return new JunctionCheckResult([.. dead], [.. round], [.. seam], rep.Summary.PatternCount);
     }
 
-    public static void Run(int port = 5050, string? inputsDir = null, string? presetsDir = null, string? assetsDir = null, string? defaultHostpool = null, bool openBrowser = false)
+    public static void Run(int port = 5050, string? inputsDir = null, string? presetsDir = null, string? assetsDir = null, bool openBrowser = false)
     {
         HttpListener? listener = null;
         string url = $"http://localhost:{port}/";
@@ -294,12 +289,12 @@ public static class WfrWebServer
                 try { ctx = listener.GetContext(); }
                 catch { break; }
 
-                Task.Run(() => HandleRequest(ctx, inputsDir, presetsDir, assetsDir, defaultHostpool));
+                Task.Run(() => HandleRequest(ctx, inputsDir, presetsDir, assetsDir));
             }
         }
     }
 
-    private static void HandleRequest(HttpListenerContext ctx, string? inputsDir, string? presetsDir, string? assetsDir, string? defaultHostpool)
+    private static void HandleRequest(HttpListenerContext ctx, string? inputsDir, string? presetsDir, string? assetsDir)
     {
         try
         {
@@ -315,7 +310,7 @@ public static class WfrWebServer
             }
 
             // Browsers attach Origin to every cross-site POST. Without this check any web page the
-            // user has open could drive the solver (or point HostpoolDir at a folder) blind.
+            // user has open could drive the solver blind.
             if (method != "GET" && !IsLocalOrigin(ctx.Request.Headers["Origin"]))
             {
                 WriteJson(ctx.Response, 403, new { error = "Cross-origin requests are not allowed." });
@@ -417,7 +412,7 @@ public static class WfrWebServer
                 var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, pal.Length, req.BgColor, "pixels");
                 var model = OverlappingModel3x3.Compile(
                     pixels, req.Width, req.Height, pal.Length, (byte)req.BgColor,
-                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: false, patternSize: req.PatternSize)
+                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, patternSize: req.PatternSize)
                     ?? throw new InvalidOperationException("Failed to compile the WFC model.");
 
                 int gw = Math.Clamp(req.GenW, 12, 96);
@@ -466,7 +461,7 @@ public static class WfrWebServer
 
                 var model = OverlappingModel3x3.Compile(
                     samplePx, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
-                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: false, patternSize: req.PatternSize)
+                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, patternSize: req.PatternSize)
                     ?? throw new InvalidOperationException("Failed to compile the WFC model.");
 
                 ulong seed = (ulong)Stopwatch.GetTimestamp() ^ ((ulong)Random.Shared.NextInt64());
@@ -526,13 +521,10 @@ public static class WfrWebServer
                 var sw = Stopwatch.StartNew();
                 var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, req.ColorCount, req.BgColor, "pixels");
                 int count = Math.Clamp(req.Count, 1, 8);
-                bool isCanyon = req.Canyon;
-                var roles = ColorRoles.Resolve(isCanyon || req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
-                    pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor);
 
                 var model = OverlappingModel3x3.Compile(
                     pixels, req.Width, req.Height, req.ColorCount, (byte)req.BgColor,
-                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, requireSolidBg: isCanyon, patternSize: req.PatternSize)
+                    periodicInput: req.PeriodicInput, symmetry: req.Symmetry, patternSize: req.PatternSize)
                     ?? throw new InvalidOperationException("Failed to compile the WFC model from bitmap.");
 
                 HashSet<ulong>? origCodes = null;
@@ -540,15 +532,6 @@ public static class WfrWebServer
                 {
                     origCodes = WfrCompiler.Collect3x3Codes(
                         op.Select(v => (byte)v).ToArray(), req.Width, req.Height, req.Symmetry, req.PeriodicInput);
-                }
-
-                CanyonMask[]? canyons = null;
-                if (isCanyon)
-                {
-                    string? hp = !string.IsNullOrWhiteSpace(req.HostpoolDir) ? req.HostpoolDir : defaultHostpool;
-                    canyons = !string.IsNullOrWhiteSpace(hp) && Directory.Exists(hp)
-                        ? QudMapLoader.LoadQudHostPool(hp, maxCount: Math.Max(6, count), minCarvable: 400)
-                        : QudMapLoader.GenerateQudCanyonSuite(count: Math.Max(6, count), width: 80, height: 25);
                 }
 
                 ulong baseSeed = (ulong)Stopwatch.GetTimestamp() ^ ((ulong)Random.Shared.NextInt64());
@@ -559,44 +542,19 @@ public static class WfrWebServer
 
                 for (int i = 0; i < count; i++)
                 {
-                    if (isCanyon && canyons is { Length: > 0 })
+                    int gw = Math.Clamp(req.GenW, 12, 96);
+                    int gh = Math.Clamp(req.GenH, 12, 64);
+                    if (OverlappingWfcSolver.SolveOpen(model, gw, gh, ref rng, ws, out byte[] sym, periodic: req.PeriodicOutput, copyOutput: true, border: BorderPins.FromSettings(req.GroundColor, req.SkyColor, req.ClosedBorder)))
                     {
-                        var mask = canyons[(int)((baseSeed + (ulong)i) % (ulong)canyons.Length)];
-                        bool ok = false;
-                        byte[]? sym = null;
-                        for (int a = 0; a < 4; a++)
-                        {
-                            if (OverlappingWfcSolver.SolveInCanyon(model, mask, ref rng, ws, out var s, copyOutput: true))
-                            {
-                                ok = true; sym = s; break;
-                            }
-                        }
-                        if (ok && sym is not null)
-                        {
-                            passed++;
-                            samples.Add(new { ok = true, kind = "canyon", label = $"#{i + 1} · {mask.Name}", w = mask.Width, h = mask.Height, rows = CanyonRows.Build(sym, mask, roles) });
-                        }
-                        else
-                        {
-                            samples.Add(new { ok = false, kind = "fail", label = $"#{i + 1} · Contradiction" });
-                        }
+                        passed++;
+                        int[]? novel = origCodes is not null
+                            ? WfrCompiler.ComputeNovelPatternMask(sym, gw, gh, origCodes, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray()
+                            : null;
+                        samples.Add(new { ok = true, kind = "indexed", label = $"Roll #{i + 1}", w = gw, h = gh, pixels = sym.Select(b => (int)b).ToArray(), novel });
                     }
                     else
                     {
-                        int gw = Math.Clamp(req.GenW, 12, 96);
-                        int gh = Math.Clamp(req.GenH, 12, 64);
-                        if (OverlappingWfcSolver.SolveOpen(model, gw, gh, ref rng, ws, out byte[] sym, periodic: req.PeriodicOutput, copyOutput: true, border: BorderPins.FromSettings(req.GroundColor, req.SkyColor, req.ClosedBorder)))
-                        {
-                            passed++;
-                            int[]? novel = origCodes is not null
-                                ? WfrCompiler.ComputeNovelPatternMask(sym, gw, gh, origCodes, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray()
-                                : null;
-                            samples.Add(new { ok = true, kind = "indexed", label = $"Roll #{i + 1}", w = gw, h = gh, pixels = sym.Select(b => (int)b).ToArray(), novel });
-                        }
-                        else
-                        {
-                            samples.Add(new { ok = false, kind = "fail", label = $"Roll #{i + 1} · Contradiction" });
-                        }
+                        samples.Add(new { ok = false, kind = "fail", label = $"Roll #{i + 1} · Contradiction" });
                     }
                 }
 
@@ -656,30 +614,14 @@ public static class WfrWebServer
 
                     try
                     {
-                        bool isCanyonReq = req.Canyon;
                         HashSet<ulong>? origCodesCache = null;
-                        ColorRoles? liveRoles = null;
-                        CanyonMask? previewMask = null;
-                        if (isCanyonReq)
-                        {
-                            string? hp = !string.IsNullOrWhiteSpace(req.HostpoolDir) ? req.HostpoolDir : defaultHostpool;
-                            var cs = !string.IsNullOrWhiteSpace(hp) && Directory.Exists(hp)
-                                ? QudMapLoader.LoadQudHostPool(hp, maxCount: 6, minCarvable: 400)
-                                : QudMapLoader.GenerateQudCanyonSuite(count: 6, width: 80, height: 25);
-                            if (cs.Length > 0) previewMask = cs[0];
-                        }
-
-                        var res = RunCompile(req, defaultHostpool, auditRollouts: 0, job.Token, onProgress: snap =>
+                        var res = RunCompile(req, auditRollouts: 0, job.Token, onProgress: snap =>
                         {
                             origCodesCache ??= WfrCompiler.Collect3x3Codes(snap.OriginalBitmap, snap.Bw, snap.Bh, req.Symmetry, req.PeriodicInput);
-                            liveRoles ??= ColorRoles.Resolve(isCanyonReq || req.Profile.Equals("dungeon", StringComparison.OrdinalIgnoreCase), req.FloorColor, req.WallColor,
-                                snap.OriginalBitmap, snap.Bw, snap.Bh, req.Palette.Length, (byte)req.BgColor);
 
                             object? MakeLiveSample(byte[]? px, bool withNovel)
                             {
                                 if (px is null) return null;
-                                if (isCanyonReq && previewMask is not null && px.Length == previewMask.Width * previewMask.Height)
-                                    return new { kind = "canyon", w = previewMask.Width, h = previewMask.Height, rows = CanyonRows.Build(px, previewMask, liveRoles.Value) };
                                 int[]? novel = withNovel
                                     ? WfrCompiler.ComputeNovelPatternMask(px, snap.SampleW, snap.SampleH, origCodesCache, req.PeriodicOutput).Select(b => b ? 1 : 0).ToArray()
                                     : null;
@@ -741,7 +683,7 @@ public static class WfrWebServer
                     return;
                 }
 
-                var resultObj = BuildCompilePayload(RunCompile(req, defaultHostpool, auditRollouts: Math.Clamp(req.Audit, 0, 400), job.Token, onProgress: null));
+                var resultObj = BuildCompilePayload(RunCompile(req, auditRollouts: Math.Clamp(req.Audit, 0, 400), job.Token, onProgress: null));
                 WriteJson(ctx.Response, 200, resultObj);
                 return;
             }
@@ -867,8 +809,7 @@ public static class WfrWebServer
             periodicOutput: req.PeriodicOutput,
             groundColor: req.GroundColor,
             floorColor: req.FloorColor >= 0 ? req.FloorColor : null,
-            wallColor: req.WallColor >= 0 ? req.WallColor : null,
-            canyon: req.Canyon);
+            wallColor: req.WallColor >= 0 ? req.WallColor : null);
         return profile with
         {
             AutoCropBorder = req.AutoCrop && (req.LockMask is null || !req.LockMask.Any(x => x)),
@@ -878,7 +819,7 @@ public static class WfrWebServer
         };
     }
 
-    private static WfrCompileResult RunCompile(CompileRequestDto req, string? defaultHostpool, int auditRollouts, CancellationToken cancellationToken, Action<WfrProgressSnapshot>? onProgress)
+    private static WfrCompileResult RunCompile(CompileRequestDto req, int auditRollouts, CancellationToken cancellationToken, Action<WfrProgressSnapshot>? onProgress)
     {
         var palette = ToValidatedPalette(req.Palette);
         var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, palette.Length, req.BgColor, "pixels");
@@ -886,22 +827,13 @@ public static class WfrWebServer
 
         var profile = ResolveRequestProfile(req);
 
-        CanyonMask[]? canyons = null;
-        if (profile.Mode == "canyon")
-        {
-            string? hp = !string.IsNullOrWhiteSpace(req.HostpoolDir) ? req.HostpoolDir : defaultHostpool;
-            canyons = !string.IsNullOrWhiteSpace(hp) && Directory.Exists(hp)
-                ? QudMapLoader.LoadQudHostPool(hp, maxCount: 6, minCarvable: 400)
-                : QudMapLoader.GenerateQudCanyonSuite(count: 6, width: 80, height: 25);
-        }
-
         bool[]? lockMask = (req.LockMask is not null && req.LockMask.Length == pixels.Length && req.LockMask.Any(b => b))
             ? req.LockMask
             : null;
 
         int? maxDiffs = req.MaxDiffs > 0 ? req.MaxDiffs : null;
         var res = WfrCompiler.Run(
-            bmp, profile, canyons,
+            bmp, profile,
             iterations: Math.Clamp(req.Iterations, 64, 5000),
             rolloutsPerCandidate: Math.Clamp(req.Rollouts, 4, 24),
             maxDiffs: maxDiffs,
@@ -921,27 +853,18 @@ public static class WfrWebServer
             res.Original.Pixels, res.Original.Width, res.Original.Height,
             profile.Symmetry, profile.PeriodicInput);
 
-        bool isCanyon = profile.Mode == "canyon" && res.Canyons is { Length: > 0 };
         var roles = res.Context?.Roles ?? ColorRoles.Resolve(profile, res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex);
 
         object? beforeSample = null;
         if (res.OriginalEval.SamplePixels.Length > 0)
         {
-            if (isCanyon)
+            beforeSample = new
             {
-                var m = res.Canyons![0];
-                beforeSample = new { kind = "canyon", w = m.Width, h = m.Height, rows = CanyonRows.Build(res.OriginalEval.SamplePixels[0], m, roles) };
-            }
-            else
-            {
-                beforeSample = new
-                {
-                    kind = "indexed",
-                    w = res.OriginalEval.SampleWidth,
-                    h = res.OriginalEval.SampleHeight,
-                    pixels = res.OriginalEval.SamplePixels[0].Select(b => (int)b).ToArray()
-                };
-            }
+                kind = "indexed",
+                w = res.OriginalEval.SampleWidth,
+                h = res.OriginalEval.SampleHeight,
+                pixels = res.OriginalEval.SamplePixels[0].Select(b => (int)b).ToArray()
+            };
         }
 
         var cells = new List<object>();
@@ -956,31 +879,16 @@ public static class WfrWebServer
                 var samples = new List<object>();
                 for (int s = 0; s < ev.SamplePixels.Length; s++)
                 {
-                    if (isCanyon && s < res.Canyons!.Length)
+                    var novel = WfrCompiler.ComputeNovelPatternMask(ev.SamplePixels[s], ev.SampleWidth, ev.SampleHeight, origCodes, profile.PeriodicOutput);
+                    samples.Add(new
                     {
-                        var m = res.Canyons[s];
-                        samples.Add(new
-                        {
-                            kind = "canyon",
-                            label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : m.Name,
-                            w = m.Width,
-                            h = m.Height,
-                            rows = CanyonRows.Build(ev.SamplePixels[s], m, roles)
-                        });
-                    }
-                    else
-                    {
-                        var novel = WfrCompiler.ComputeNovelPatternMask(ev.SamplePixels[s], ev.SampleWidth, ev.SampleHeight, origCodes, profile.PeriodicOutput);
-                        samples.Add(new
-                        {
-                            kind = "indexed",
-                            label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : $"Sample #{s + 1}",
-                            w = ev.SampleWidth,
-                            h = ev.SampleHeight,
-                            pixels = ev.SamplePixels[s].Select(b => (int)b).ToArray(),
-                            novel = novel.Select(b => b ? 1 : 0).ToArray()
-                        });
-                    }
+                        kind = "indexed",
+                        label = s < ev.SampleLabels.Length ? ev.SampleLabels[s] : $"Sample #{s + 1}",
+                        w = ev.SampleWidth,
+                        h = ev.SampleHeight,
+                        pixels = ev.SamplePixels[s].Select(b => (int)b).ToArray(),
+                        novel = novel.Select(b => b ? 1 : 0).ToArray()
+                    });
                 }
 
                 cells.Add(new
@@ -3414,47 +3322,31 @@ function drawMiniBmp(canvas, arr, orig, locks, pal, bw, bh) {
 
 function drawMapCanvas(canvas, sample, pal, showNovel) {
   if (!sample) { canvas.width = 1; canvas.height = 1; return; }
-  if (sample.kind === 'canyon') {
-    const tw = 8, th = 12;
-    canvas.width = sample.w * tw; canvas.height = sample.h * th;
-    const ctx = canvas.getContext('2d');
-    for (let y = 0; y < sample.h; y++) {
-      const r = sample.rows[y];
-      for (let x = 0; x < sample.w; x++) {
-        const ch = r[x], px = x * tw, py = y * th;
-        if (ch === '#' || ch === 'X') { ctx.fillStyle = '#5e4332'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#3d2a1f'; ctx.fillRect(px+1, py+2, tw-2, th-3); }
-        else if (ch === '.') { ctx.fillStyle = '#155352'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#b1c9c3'; ctx.fillRect(px+3, py+5, 2, 2); }
-        else if (ch === '~') { ctx.fillStyle = '#0048bd'; ctx.fillRect(px, py, tw, th); ctx.fillStyle = '#0096ff'; ctx.fillRect(px+1, py+5, tw-2, 2); }
-        else { ctx.fillStyle = '#0f3b3a'; ctx.fillRect(px, py, tw, th); }
-      }
+  const px = 10;
+  canvas.width = sample.w * px; canvas.height = sample.h * px;
+  const ctx = canvas.getContext('2d');
+  for (let y = 0; y < sample.h; y++) {
+    for (let x = 0; x < sample.w; x++) {
+      const i = y * sample.w + x;
+      ctx.fillStyle = rgb(pal, sample.pixels[i]);
+      ctx.fillRect(x * px, y * px, px, px);
     }
-  } else {
-    const px = 10;
-    canvas.width = sample.w * px; canvas.height = sample.h * px;
-    const ctx = canvas.getContext('2d');
-    for (let y = 0; y < sample.h; y++) {
-      for (let x = 0; x < sample.w; x++) {
-        const i = y * sample.w + x;
-        ctx.fillStyle = rgb(pal, sample.pixels[i]);
-        ctx.fillRect(x * px, y * px, px, px);
-      }
-    }
-    if (showNovel && sample.novel) {
-      // New-pattern cells are outlined as regions: a side is drawn only where the neighbour isn't
-      // new too, so a cluster gets one border and the map stays visible inside it. The line is 2px
-      // because these canvases are shown smaller than drawn, with pixelated scaling, and a 1px line
-      // vanishes wherever the sampler skips its row or column.
-      const nv = sample.novel, w = sample.w, h = sample.h, t = 2;
-      ctx.fillStyle = '#ff4824';
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          if (!nv[y * w + x]) continue;
-          const x0 = x * px, y0 = y * px;
-          if (y === 0 || !nv[(y - 1) * w + x]) ctx.fillRect(x0, y0, px, t);
-          if (y === h - 1 || !nv[(y + 1) * w + x]) ctx.fillRect(x0, y0 + px - t, px, t);
-          if (x === 0 || !nv[y * w + x - 1]) ctx.fillRect(x0, y0, t, px);
-          if (x === w - 1 || !nv[y * w + x + 1]) ctx.fillRect(x0 + px - t, y0, t, px);
-        }
+  }
+  if (showNovel && sample.novel) {
+    // New-pattern cells are outlined as regions: a side is drawn only where the neighbour isn't
+    // new too, so a cluster gets one border and the map stays visible inside it. The line is 2px
+    // because these canvases are shown smaller than drawn, with pixelated scaling, and a 1px line
+    // vanishes wherever the sampler skips its row or column.
+    const nv = sample.novel, w = sample.w, h = sample.h, t = 2;
+    ctx.fillStyle = '#ff4824';
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (!nv[y * w + x]) continue;
+        const x0 = x * px, y0 = y * px;
+        if (y === 0 || !nv[(y - 1) * w + x]) ctx.fillRect(x0, y0, px, t);
+        if (y === h - 1 || !nv[(y + 1) * w + x]) ctx.fillRect(x0, y0 + px - t, px, t);
+        if (x === 0 || !nv[y * w + x - 1]) ctx.fillRect(x0, y0, t, px);
+        if (x === w - 1 || !nv[y * w + x + 1]) ctx.fillRect(x0 + px - t, y0, t, px);
       }
     }
   }
@@ -3563,14 +3455,6 @@ function downloadSampleOutput(sample, palette, baseName) {
   if (!sample) return;
   if (sample.kind === 'indexed' && sample.pixels) {
     downloadIndexedPng(sample.pixels, palette, sample.w, sample.h, `${baseName}.png`);
-  } else if (sample.kind === 'canyon' && sample.rows) {
-    const blob = new Blob([sample.rows.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.download = `${baseName}.txt`;
-    a.href = url;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
 
@@ -3602,7 +3486,7 @@ function renderRerollGrid() {
     if (s.ok) {
       const dl = document.createElement('button');
       dl.innerHTML = MINI_FLOPPY_SVG;
-      dl.title = s.kind === 'canyon' ? 'save canyon grid (.txt)' : 'save map (1:1 PNG)';
+      dl.title = 'save map (1:1 PNG)';
       dl.style.padding = '3px 5px';
       dl.style.lineHeight = '1';
       dl.onclick = () => downloadSampleOutput(s, lastResult.palette, `${lastResult.name}_${lastResult.profile}_roll${idx + 1}`);

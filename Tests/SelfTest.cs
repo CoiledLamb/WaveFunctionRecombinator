@@ -154,9 +154,6 @@ public static class SelfTest
 
     private static int IndexOf(IndexedBitmap b, PngRenderer.Rgba c) => Array.IndexOf(b.Palette, c);
 
-    private static CanyonMask AllCarvable(int w, int h)
-        => new("t", w, h, new MaskCell[w * h], Enumerable.Repeat('.', w * h).ToArray(), new int[w * h], 0, w * h);
-
     private static IEnumerable<IndexedBitmap> BundledInputs()
     {
         var files = Directory.GetFiles(Path.Combine(Root(), "inputs"))
@@ -343,11 +340,6 @@ public static class SelfTest
                 "1x, 2x, 4x area: " + string.Join(", ", c.Select(p => $"{p.Width}x{p.Height}")));
             Check(c.All(p => p.Pass.Rolls == 50), "50 rolls each");
             Check(c.All(p => !p.Clamped), "nothing near the ceiling at this size");
-        }),
-        ("size_curve_skips_canyon", () =>
-        {
-            var r = RunNetwork192();
-            Check(WfrCompiler.SizeCurve(r.Original.Pixels, r.Original.Width, r.Original.Height, r.Original.Palette.Length, r.Original.BackgroundColorIndex, r.Profile with { Mode = "canyon" }).Length == 0, "no curve for mask profiles");
         }),
         ("cancel_before_start", () =>
         {
@@ -555,23 +547,8 @@ public static class SelfTest
         {
             bool threw = false;
             try { WfrQud.Profiles.ProfileLibrary.Resolve("warren", 9, 45, null, null, null); }
-            catch (ArgumentException e) { threw = true; Check(e.Message.Contains("--canyon"), e.Message); }
+            catch (ArgumentException e) { threw = true; Check(e.Message.Contains("--profile dungeon"), e.Message); }
             Check(threw, "warren is gone and says where it went");
-            threw = false;
-            try { WfrQud.Profiles.ProfileLibrary.Resolve("network", 9, 45, null, null, null, canyon: true); }
-            catch (ArgumentException) { threw = true; }
-            Check(threw, "canyon carving needs a wall-rim profile");
-            var p = WfrQud.Profiles.ProfileLibrary.Resolve("dungeon", 9, 45, null, null, null, canyon: true);
-            Check(p.Mode == "canyon" && p.WallRim, "dungeon --canyon");
-        }),
-        ("dungeon_in_canyon_runs", () =>
-        {
-            var b = LoadArt(DungeonArt, c => c == '#' ? Rock : c == 'W' ? DarkWall : Sandstone);
-            var profile = WfrQud.Profiles.ProfileLibrary.Resolve("dungeon", 4, 30, null, null, null, canyon: true) with { AutoCropBorder = false };
-            var r = WfrCompiler.Run(b, profile, [AllCarvable(24, 16)], iterations: 32, rolloutsPerCandidate: 4, quiet: true, confirmRollouts: 0, auditRollouts: 0);
-            Check(r.Profile.FloorColor == IndexOf(b, Sandstone), $"floor from dungeon's resolve, got {r.Profile.FloorColor}");
-            Check(r.OriginalEval.Valid, "the original carves");
-            Check(r.FilledCells > 0, "grid gets cells");
         }),
 
         // ---- #15 symmetry-aware motifs, wrapped novelty mask -----------------------------
@@ -619,15 +596,6 @@ public static class SelfTest
         }),
 
         // ---- #12 report rows -------------------------------------------------------------
-        ("canyon_rows_wall_rim", () =>
-        {
-            var mask = AllCarvable(4, 1);
-            byte[] sym = [0, 2, 1, 3]; // rock, floor(2), wall(1), other
-            var rim = CanyonRows.Build(sym, mask, new ColorRoles(0, Floor: 2, Wall: 1));
-            Check(rim[0] == "#.X#", $"wall-rim rows use the roles, got '{rim[0]}'");
-            var plain = CanyonRows.Build(sym, mask, new ColorRoles(0));
-            Check(plain[0] == "#...", $"plain rows: background is rock, got '{plain[0]}'");
-        }),
         ("profile_error_lists_dungeon", () =>
         {
             try { WfrQud.Profiles.ProfileLibrary.Resolve("nope", 9, 45, null, null, null); Check(false, "should throw"); }

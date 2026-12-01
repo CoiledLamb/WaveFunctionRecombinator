@@ -81,8 +81,7 @@ public sealed record WfrCompileResult(
     WfrElite?[,] Archive,
     int FilledCells,
     int TotalEvaluated,
-    TimeSpan Elapsed,
-    CanyonMask[]? Canyons
+    TimeSpan Elapsed
 )
 {
     /// <summary>Everything needed to re-measure a bitmap the way the search measured it.</summary>
@@ -111,12 +110,7 @@ public sealed record EvalContext(
     Dictionary<int, double> TargetMotifs,
     double[] TargetHist,
     ProfileTargetConfig Profile,
-    CanyonMask[]? Canyons,
-    ColorRoles Roles)
-{
-    /// <summary>True when the bitmap is read with wall-rim semantics (a floor color is known).</summary>
-    public bool WallRim => Roles.WallRim;
-}
+    ColorRoles Roles);
 
 /// <summary>
 /// General-purpose WFR (Wave Function Recombination) Bitmap Compiler.
@@ -146,7 +140,6 @@ public static class WfrCompiler
     public static WfrCompileResult Run(
         IndexedBitmap inputBitmap,
         ProfileTargetConfig profile,
-        CanyonMask[]? canyons = null,
         int iterations = 1000,
         int rolloutsPerCandidate = 10,
         int? maxDiffs = null,
@@ -199,15 +192,14 @@ public static class WfrCompiler
         var targetMotifs = UniversalMetrics.Extract2x2Motifs(orig, bw, bh, periodic: profile.PeriodicInput, symmetry: profile.Symmetry);
         var targetHist = UniversalMetrics.ExtractColorHistogram(orig, kColors);
 
-        bool isCanyon = profile.Mode == "canyon" && canyons is { Length: > 0 };
         // Floor and wall come from explicit settings or the picture's shape, never from palette order.
         var roles = ColorRoles.Resolve(profile, orig, bw, bh, kColors, bg);
-        if (profile.WallRim || profile.FloorColor >= 0 || profile.Mode == "canyon")
+        if (profile.WallRim || profile.FloorColor >= 0)
             profile = profile with { FloorColor = roles.Floor, WallColor = roles.Wall };
-        var origModel = OverlappingModel3x3.Compile(orig, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon, patternSize: profile.PatternSize);
+        var origModel = OverlappingModel3x3.Compile(orig, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
         int origPatterns = origModel?.PatternCount ?? 300;
 
-        var ctx = new EvalContext(orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, canyons, roles);
+        var ctx = new EvalContext(orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, roles);
         long totalCollapses = 0;
 
         var baseWs = new OverlappingWorkspace();
@@ -268,8 +260,8 @@ public static class WfrCompiler
         int batchIdx = 0;
         byte[]? lastPreviewBmp = null;
         byte[]? lastPreviewSample = null;
-        int liveSampleW = isCanyon ? canyons![0].Width : profile.GenWidth;
-        int liveSampleH = isCanyon ? canyons![0].Height : profile.GenHeight;
+        int liveSampleW = profile.GenWidth;
+        int liveSampleH = profile.GenHeight;
         byte[]? origSample0 = origEval.SamplePixels.Length > 0 ? origEval.SamplePixels[0] : null;
 
         void EmitProgress(string phase)
@@ -287,15 +279,13 @@ public static class WfrCompiler
             // Roll 1 live sample whenever a new best bitmap appears (~1.5 ms total per batch!)
             if (best is not null && !ReferenceEquals(best.Pixels, lastPreviewBmp))
             {
-                var pModel = OverlappingModel3x3.Compile(best.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon, patternSize: profile.PatternSize);
+                var pModel = OverlappingModel3x3.Compile(best.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
                 if (pModel is not null)
                 {
                     var pRng = new FastRng(0xB17E_0001UL + (ulong)evaluated * 997UL);
                     for (int a = 0; a < 4; a++)
                     {
-                        bool ok = isCanyon
-                            ? OverlappingWfcSolver.SolveInCanyon(pModel, canyons![0], ref pRng, baseWs, out var s, copyOutput: true)
-                            : OverlappingWfcSolver.SolveOpen(pModel, liveSampleW, liveSampleH, ref pRng, baseWs, out s, periodic: profile.PeriodicOutput, copyOutput: true, border: profile.Border);
+                        bool ok = OverlappingWfcSolver.SolveOpen(pModel, liveSampleW, liveSampleH, ref pRng, baseWs, out var s, periodic: profile.PeriodicOutput, copyOutput: true, border: profile.Border);
                         if (ok) { lastPreviewSample = s; lastPreviewBmp = best.Pixels; break; }
                     }
                 }
@@ -503,10 +493,6 @@ public static class WfrCompiler
         sw.Stop();
 
         // Populate representative (median-of-5) visual preview collapses for every filled archive cell
-        var previewCanyons = isCanyon
-            ? (canyons!.Length >= 2 ? [canyons[canyons.Length - 2], canyons[^1]] : canyons)
-            : null;
-
         Parallel.For(
             0,
             filled.Count,
@@ -516,60 +502,41 @@ public static class WfrCompiler
             {
                 var el = filled[idx];
                 var rng = new FastRng(0xA11_0001UL + (ulong)idx * 7919UL);
-                var model = OverlappingModel3x3.Compile(el.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon, patternSize: profile.PatternSize);
+                var model = OverlappingModel3x3.Compile(el.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
                 if (model is null) return ws;
 
                 var samples = new List<byte[]>(2);
                 var labels = new List<string>(2);
-                int swW = isCanyon ? previewCanyons![0].Width : profile.GenWidth;
-                int swH = isCanyon ? previewCanyons![0].Height : profile.GenHeight;
+                int swW = profile.GenWidth;
+                int swH = profile.GenHeight;
 
-                if (isCanyon)
+                // Roll 5 candidates and pick the median + runner-up so previews honestly represent the distribution
+                var rolls = new List<(double Score, byte[] Pixels, string Label)>();
+                for (int a = 0; a < 12 && rolls.Count < 5; a++)
                 {
-                    foreach (var mask in previewCanyons!)
+                    if (OverlappingWfcSolver.SolveOpen(model, swW, swH, ref rng, ws, out byte[] sym, periodic: profile.PeriodicOutput, copyOutput: true, border: profile.Border))
                     {
-                        for (int a = 0; a < 15; a++)
-                        {
-                            if (OverlappingWfcSolver.SolveInCanyon(model, mask, ref rng, ws, out byte[] sym, copyOutput: true))
-                            {
-                                var st = UniversalMetrics.AnalyzeCanyon(sym, mask, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, roles.Floor);
-                                samples.Add(sym);
-                                labels.Add($"{mask.Name} | playable {st.PlayableCoveragePct:F0}% (raw {st.FgCoveragePct:F0}%) | {st.ClustersInRange:F0} rooms | conn {st.ConnectivityPct:F0}%");
-                                break;
-                            }
-                        }
+                        var st = profile.FloorColor >= 0 && profile.FloorColor < kColors
+                            ? UniversalMetrics.AnalyzeDungeonOpen(sym, swW, swH, kColors, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry)
+                            : UniversalMetrics.AnalyzeOpen(sym, swW, swH, kColors, bg, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry);
+                        double sVal = st.ConnectivityPct * 0.4 + st.ClustersInRange * 3.0 + st.MotifFidelity * 20.0;
+                        string lbl = profile.FloorColor >= 0
+                            ? $"Median Dungeon | floor {st.PlayableCoveragePct:F0}% | {st.ClustersInRange:F0} rooms | conn {st.ConnectivityPct:F0}%"
+                            : $"Median Collapse | cov {st.FgCoveragePct:F0}% | motif {st.MotifFidelity:F2} | clusters {st.ClustersInRange:F0} | conn {st.ConnectivityPct:F0}%";
+                        rolls.Add((sVal, sym, lbl));
                     }
                 }
-                else
+                if (rolls.Count > 0)
                 {
-                    // Roll 5 candidates and pick the median + runner-up so previews honestly represent the distribution
-                    var rolls = new List<(double Score, byte[] Pixels, string Label)>();
-                    for (int a = 0; a < 12 && rolls.Count < 5; a++)
+                    rolls.Sort((a, b) => a.Score.CompareTo(b.Score));
+                    int mid = rolls.Count / 2;
+                    samples.Add(rolls[mid].Pixels);
+                    labels.Add(rolls[mid].Label);
+                    if (rolls.Count >= 3)
                     {
-                        if (OverlappingWfcSolver.SolveOpen(model, swW, swH, ref rng, ws, out byte[] sym, periodic: profile.PeriodicOutput, copyOutput: true, border: profile.Border))
-                        {
-                            var st = profile.FloorColor >= 0 && profile.FloorColor < kColors
-                                ? UniversalMetrics.AnalyzeDungeonOpen(sym, swW, swH, kColors, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry)
-                                : UniversalMetrics.AnalyzeOpen(sym, swW, swH, kColors, bg, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry);
-                            double sVal = st.ConnectivityPct * 0.4 + st.ClustersInRange * 3.0 + st.MotifFidelity * 20.0;
-                            string lbl = profile.FloorColor >= 0
-                                ? $"Median Dungeon | floor {st.PlayableCoveragePct:F0}% | {st.ClustersInRange:F0} rooms | conn {st.ConnectivityPct:F0}%"
-                                : $"Median Collapse | cov {st.FgCoveragePct:F0}% | motif {st.MotifFidelity:F2} | clusters {st.ClustersInRange:F0} | conn {st.ConnectivityPct:F0}%";
-                            rolls.Add((sVal, sym, lbl));
-                        }
-                    }
-                    if (rolls.Count > 0)
-                    {
-                        rolls.Sort((a, b) => a.Score.CompareTo(b.Score));
-                        int mid = rolls.Count / 2;
-                        samples.Add(rolls[mid].Pixels);
-                        labels.Add(rolls[mid].Label);
-                        if (rolls.Count >= 3)
-                        {
-                            int alt = Math.Min(rolls.Count - 1, mid + 1);
-                            samples.Add(rolls[alt].Pixels);
-                            labels.Add(rolls[alt].Label.Replace("Median", "Sample #2"));
-                        }
+                        int alt = Math.Min(rolls.Count - 1, mid + 1);
+                        samples.Add(rolls[alt].Pixels);
+                        labels.Add(rolls[alt].Label.Replace("Median", "Sample #2"));
                     }
                 }
 
@@ -582,7 +549,7 @@ public static class WfrCompiler
             _ => { }
         );
 
-        var result = new WfrCompileResult(subject, lockMask, profile, origEval, archive, filled.Count, evaluated, sw.Elapsed, previewCanyons)
+        var result = new WfrCompileResult(subject, lockMask, profile, origEval, archive, filled.Count, evaluated, sw.Elapsed)
         {
             Context = ctx,
             TotalCollapses = totalCollapses,
@@ -666,7 +633,7 @@ public static class WfrCompiler
 
     /// <summary>
     /// Measures <paramref name="pixels"/> exactly as the search does, on its own workspace and seed.
-    /// A size override applies to open profiles only (canyon profiles take their size from the masks).
+    /// A size override replaces the profile's output size.
     /// </summary>
     public static WfrEval Measure(EvalContext ctx, byte[] pixels, int rollouts, ulong seed, int? genW = null, int? genH = null)
     {
@@ -681,13 +648,12 @@ public static class WfrCompiler
     /// <summary>
     /// Pass rate of <paramref name="pixels"/> at 1×, 2× and 4× the profile's output area (same aspect
     /// ratio), each from <paramref name="rollouts"/> collapses. Counts passes only, no metrics.
-    /// Empty for canyon profiles (their size comes from the masks) and for samples with no model.
+    /// Empty for samples with no model.
     /// </summary>
     public static SizePoint[] SizeCurve(byte[] pixels, int w, int h, int colors, byte bg, ProfileTargetConfig profile, int rollouts = 50, CancellationToken cancellationToken = default)
     {
         var po = new ParallelOptions { CancellationToken = cancellationToken };
-        if (profile.Mode == "canyon") return [];
-        var model = OverlappingModel3x3.Compile(pixels, w, h, colors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false, patternSize: profile.PatternSize);
+        var model = OverlappingModel3x3.Compile(pixels, w, h, colors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
         if (model is null) return [];
 
         // The solver's per-cell tables are single arrays of cells × patterns × 4 entries, so one
@@ -851,22 +817,19 @@ public static class WfrCompiler
         var targetMotifs = ctx.TargetMotifs;
         var targetHist = ctx.TargetHist;
         var profile = ctx.Profile;
-        var canyons = ctx.Canyons;
-        bool isCanyon = profile.Mode == "canyon" && canyons is { Length: > 0 };
-        var model = OverlappingModel3x3.Compile(bitmap, bw, bh, colorCount, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: isCanyon, patternSize: profile.PatternSize);
+        var model = OverlappingModel3x3.Compile(bitmap, bw, bh, colorCount, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
         int maxAllowed = MaxPatternsAllowed(origPatterns);
         if (model is null || model.PatternCount > maxAllowed)
             return new WfrEval(false, -1, 0, 0, model?.PatternCount ?? 0, 0, 0, new(), [], profile.GenWidth, profile.GenHeight, []);
 
         int successes = 0;
-        int breaches = 0;
         double sumFg = 0, sumPlay = 0, sumConn = 0, sumClust = 0, sumPrec = 0, sumOver = 0;
         double sumEdge = 0, sumLoop = 0, sumDead = 0, sumMotif = 0, sumBal = 0, sumHall = 0, sumLeak = 0;
 
-        int genW = isCanyon ? canyons![0].Width : profile.GenWidth;
-        int genH = isCanyon ? canyons![0].Height : profile.GenHeight;
+        int genW = profile.GenWidth;
+        int genH = profile.GenHeight;
 
-        int totalRuns = isCanyon ? Math.Max(canyons!.Length, rollouts) : rollouts;
+        int totalRuns = rollouts;
         var captured = captureMedianSample ? new List<(double Score, byte[] Sym)>() : null;
         var log = ws.Contradictions;
         log?.Reset();
@@ -884,24 +847,13 @@ public static class WfrCompiler
             byte[] sym;
             UniversalMetrics.SingleRolloutMetrics m;
 
-            if (isCanyon)
-            {
-                var mask = canyons![r % canyons.Length];
-                ok = OverlappingWfcSolver.SolveInCanyon(model, mask, ref rng, ws, out sym, copyOutput: captureMedianSample);
-                if (!ok) continue;
-                m = UniversalMetrics.AnalyzeCanyon(sym, mask, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, ctx.Roles.Floor);
-            }
-            else
-            {
-                ok = OverlappingWfcSolver.SolveOpen(model, genW, genH, ref rng, ws, out sym, periodic: profile.PeriodicOutput, copyOutput: captureMedianSample, border: profile.Border);
-                if (!ok) continue;
-                m = profile.FloorColor >= 0 && profile.FloorColor < colorCount
-                    ? UniversalMetrics.AnalyzeDungeonOpen(sym, genW, genH, colorCount, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry)
-                    : UniversalMetrics.AnalyzeOpen(sym, genW, genH, colorCount, bg, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry);
-            }
+            ok = OverlappingWfcSolver.SolveOpen(model, genW, genH, ref rng, ws, out sym, periodic: profile.PeriodicOutput, copyOutput: captureMedianSample, border: profile.Border);
+            if (!ok) continue;
+            m = profile.FloorColor >= 0 && profile.FloorColor < colorCount
+                ? UniversalMetrics.AnalyzeDungeonOpen(sym, genW, genH, colorCount, bg, (byte)profile.FloorColor, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry)
+                : UniversalMetrics.AnalyzeOpen(sym, genW, genH, colorCount, bg, targetMotifs, targetHist, profile.MinClusterSize, profile.MaxClusterSize, ws.EvalWs, profile.Symmetry);
 
             successes++;
-            breaches += m.Breaches;
             sumFg += m.FgCoveragePct;
             sumPlay += m.PlayableCoveragePct;
             sumConn += m.ConnectivityPct;
@@ -933,7 +885,7 @@ public static class WfrCompiler
             if (hits.Length > model.PatternCount) Array.Resize(ref hits, model.PatternCount);
         }
 
-        if (successes == 0 || breaches > 0)
+        if (successes == 0)
             return new WfrEval(false, -1, 0, 0, model.PatternCount, diffs, 0, new(), [], genW, genH, []) { Rolls = totalRuns, Passes = successes, PatternHits = hits };
 
         double succRate = (double)successes / totalRuns;

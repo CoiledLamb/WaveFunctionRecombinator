@@ -159,7 +159,7 @@ public static class PatternSizeTests
             Check(checkedModels >= 8, $"models checked: {checkedModels}");
             Check(anyDead > 0, "some fixture has dead patterns, so the check is exercised");
         }),
-        ("nxn_border_pins_and_canyon", () =>
+        ("nxn_border_pins", () =>
         {
             var b = Load("presets/warren_snippets/cluster_01_20x13.png");
             foreach (int n in new[] { 2, 4 })
@@ -176,15 +176,6 @@ public static class PatternSizeTests
                     for (int x = 0; x < 30; x++) Check(map[x] == m!.BackgroundColor && map[19 * 30 + x] == m.BackgroundColor, $"n={n}: framed");
                 }
                 Check(pass > 0, $"n={n}: framed map collapses");
-
-                var mask = new CanyonMask("t", 20, 14, new MaskCell[20 * 14], Enumerable.Repeat('.', 20 * 14).ToArray(), new int[20 * 14], 0, 20 * 14);
-                bool ok = false;
-                for (int i = 0; i < 10 && !ok; i++)
-                {
-                    var rng = new FastRng(500UL + (ulong)i);
-                    ok = OverlappingWfcSolver.SolveInCanyon(m!, mask, ref rng, ws, out _);
-                }
-                Check(ok, $"n={n}: canyon solve works");
             }
         }),
     ];
