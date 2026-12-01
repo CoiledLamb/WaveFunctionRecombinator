@@ -1673,7 +1673,7 @@ public static class WfrWebServer
         <input type="color" id="colorPick" tabindex="-1" aria-hidden="true" style="position:absolute;width:0;height:0;opacity:0;pointer-events:none;border:0;padding:0">
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px">
-        <span class="hint" id="lockInfo">click or drag to lock pixels</span>
+        <span class="hint" id="lockInfo" style="margin-top:0;line-height:1.25">click or drag to lock pixels</span>
         <div style="display:flex;gap:5px;flex-shrink:0">
           <button id="btnKeepParent" class="save-btn" title="keep these edits as a parent" aria-label="Keep these edits as a crossover parent"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7"/><path d="M12 12v5"/></svg></button>
           <button id="btnCanvasSize" class="save-btn" title="canvas size" aria-label="Canvas size" aria-expanded="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></svg></button>
@@ -2001,7 +2001,7 @@ function drawLockEditor() {
   const basePx = Math.max(3, Math.min(32, fitW, fitH));
   const maxPx = Math.max(basePx, Math.min(64, Math.floor(4096 / Math.max(currentBmp.width, currentBmp.height))));
   const px = Math.max(basePx, Math.min(maxPx, Math.round(basePx * zoom)));
-  zoom = px / basePx;
+  zoom = Math.max(1, Math.min(zoom, maxPx / basePx));   // keep the step value (150%), px is rounded
   c.width = currentBmp.width * px;
   c.height = currentBmp.height * px;
   c.dataset.px = px;
@@ -2061,16 +2061,12 @@ function drawLockEditor() {
     ctx.strokeRect(sr.x * px + 1, sr.y * px + 1, sr.w * px - 2, sr.h * px - 2);
     ctx.restore();
   }
-  const locked = lockMask.filter(Boolean).length;
-  const bits = [`${currentBmp.name} (${currentBmp.width}×${currentBmp.height})`];
-  const painted = editDiff().length;
-  if (painted) bits.push(`${painted} painted`);
-  if (locked || !painted) bits.push(`${locked} locked px`);
-  if (zoom > 1) bits.push(`${Math.round(zoom * 10) / 10}× zoom`);
+  const bits = [`${currentBmp.width}×${currentBmp.height}`];
   if (junctions && junctions.dead.size) bits.push(`${junctions.dead.size} dead`);
   else if (seamShown.length) bits.push(`${seamShown.length} wrap-only`);
   const info = document.getElementById('lockInfo');
-  info.textContent = bits.join(', ');
+  const line = (t) => { const s = document.createElement('span'); s.style.whiteSpace = 'nowrap'; s.textContent = t; return s; };
+  info.replaceChildren(line(bits.join(' · ')), document.createElement('br'), line(`${Math.round(zoom * 100)}%`));
   drawTilePreview();
   syncSizePanel();
   renderParents();
@@ -2738,6 +2734,12 @@ lockCanvas.addEventListener('mousemove', e => {
 lockCanvas.addEventListener('mouseleave', () => drawCursor(-1));
 // ---- zoom & pan -----------------------------------------------------------------------------------
 // Wheel zooms around the cell under the pointer; middle-drag or space+drag pans; 0 goes back to fit.
+// Fixed wheel steps (like aseprite) so the readout lands on round numbers; setZoom still caps at the max.
+const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+function nextZoomStep(dir) {
+  if (dir > 0) return ZOOM_STEPS.find(z => z > zoom + 0.01) ?? zoom;
+  return [...ZOOM_STEPS].reverse().find(z => z < zoom - 0.01) ?? 1;
+}
 function setZoom(z, clientX, clientY) {
   if (!currentBmp) return;
   const view = document.getElementById('canvasView'), c = lockCanvas;
@@ -2756,7 +2758,7 @@ function setZoom(z, clientX, clientY) {
 document.getElementById('canvasView').addEventListener('wheel', e => {
   if (!currentBmp) return;
   e.preventDefault();
-  setZoom(zoom * (e.deltaY < 0 ? 1.25 : 0.8), e.clientX, e.clientY);
+  setZoom(nextZoomStep(e.deltaY < 0 ? 1 : -1), e.clientX, e.clientY);
 }, { passive: false });
 let spaceDown = false, pan = null;
 document.addEventListener('keydown', e => {
