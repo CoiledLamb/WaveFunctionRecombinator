@@ -3872,7 +3872,8 @@ async function exportModel(name, w, h, pixels, palette, bgColor, settings, btn) 
 }
 document.getElementById('btnExportInput').onclick = e => {
   if (!currentBmp) return;
-  exportModel(currentBmp.name, currentBmp.width, currentBmp.height, currentBmp.pixels, currentBmp.palette, currentBmp.bgColor, liveExportSettings(), e.currentTarget);
+  // the same sample compile would use: a blank canvas with parents exports parent 1
+  exportModel(currentBmp.name, currentBmp.width, currentBmp.height, compileInputs().pixels, currentBmp.palette, currentBmp.bgColor, liveExportSettings(), e.currentTarget);
 };
 document.getElementById('btnExportSolved').onclick = e => {
   if (!lastResult || !selCell) return;
