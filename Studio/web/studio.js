@@ -75,15 +75,18 @@ function rgb(pal, idx) {
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
+// Goes into innerHTML (the color-role selects), so it is built from numbers only: a palette that
+// arrives from outside (a share link, later) can't smuggle markup in.
 function colorLabel(c, i) {
-  return c.length > 3 && c[3] < 128 ? `color ${i} (transparent)` : `color ${i} (rgb ${c[0]},${c[1]},${c[2]})`;
+  const n = v => Number(v) | 0;
+  return c.length > 3 && n(c[3]) < 128 ? `color ${n(i)} (transparent)` : `color ${n(i)} (rgb ${n(c[0])},${n(c[1])},${n(c[2])})`;
 }
 document.getElementById('selBg').addEventListener('change', e => { if (currentBmp) currentBmp.bgColor = Number(e.target.value); });
 
 // Fills the color-role selects for a palette. A fresh sample resets them; otherwise picks that still
 // name a color are kept.
 function setColorOptions(pal, reset) {
-  const colorOpts = pal.map((c, i) => `<option value="${i}">${colorLabel(c, i)}</option>`).join('');
+  const colorOpts = pal.map((c, i) => `<option value="${i | 0}">${colorLabel(c, i)}</option>`).join('');
   for (const [id, first] of [['selGround', '<option value="-1">none</option>'], ['selSky', '<option value="-1">none</option>'], ['selBg', ''], ['selFloor', '<option value="-1">auto</option>'], ['selWall', '<option value="-1">auto</option>']]) {
     const sel = document.getElementById(id), keep = sel.value;
     sel.innerHTML = first + colorOpts;

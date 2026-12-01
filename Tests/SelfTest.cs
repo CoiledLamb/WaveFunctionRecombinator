@@ -256,6 +256,15 @@ public static class SelfTest
             Check(!SameSlotsAndPixels(a, Streamed(96)), "the batch size changes the grid, so it has to travel with a seed");
             Check(Throws<ArgumentOutOfRangeException>(() => Streamed(WfrCompiler.MaxStreamBatch + 1)), "too big is refused");
         }),
+        ("studio_sizes_are_clamped", () =>
+        {
+            // A hand-made request (or a crafted share link in the web build) can't ask for a giant map.
+            var p = WfrQud.Studio.StudioApi.ResolveRequestProfile(new WfrQud.Studio.StudioApi.CompileRequestDto
+                { Profile = "dungeon", GenW = 100000, GenH = -5, MinSize = -1, MaxSize = 1 << 30 });
+            Check(p.GenWidth == 96 && p.GenHeight == 12, $"map size clamped ({p.GenWidth}x{p.GenHeight})");
+            var q = WfrQud.Studio.StudioApi.ResolveRequestProfile(new WfrQud.Studio.StudioApi.CompileRequestDto { Profile = "dungeon" });
+            Check(q.GenWidth == 44 && q.GenHeight == 30, $"defaults untouched ({q.GenWidth}x{q.GenHeight})");
+        }),
         ("golden_network_192", () =>
         {
             var r = RunNetwork192();
