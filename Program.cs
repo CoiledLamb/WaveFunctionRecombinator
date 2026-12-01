@@ -301,7 +301,7 @@ if (mode == "truthcheck")
 
 if (mode == "export")
 {
-    var (profile, bmp, _, _) = PrepareCompile("export");
+    var (profile, bmp, _) = PrepareCompile("export");
     var bundle = EngineExport.Build(new EngineExport.Request(
         bmp.Name, bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette, bmp.BackgroundColorIndex,
         profile.PatternSize, profile.Symmetry, profile.PeriodicInput, profile.PeriodicOutput,
