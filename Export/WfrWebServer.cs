@@ -2062,16 +2062,11 @@ function drawLockEditor() {
     ctx.restore();
   }
   const bits = [`${currentBmp.width}×${currentBmp.height}`];
-  if (zoom > 1) bits.push(`${Math.round(zoom * 10) / 10}× zoom`);
   if (junctions && junctions.dead.size) bits.push(`${junctions.dead.size} dead`);
   else if (seamShown.length) bits.push(`${seamShown.length} wrap-only`);
   const info = document.getElementById('lockInfo');
-  info.replaceChildren(...bits.flatMap((b, i) => {
-    const s = document.createElement('span');
-    s.style.whiteSpace = 'nowrap';
-    s.textContent = b;
-    return i ? [' · ', s] : [s];
-  }));
+  const line = (t) => { const s = document.createElement('span'); s.style.whiteSpace = 'nowrap'; s.textContent = t; return s; };
+  info.replaceChildren(line(bits.join(' · ')), document.createElement('br'), line(`${Math.round(zoom * 100)}%`));
   drawTilePreview();
   syncSizePanel();
   renderParents();
