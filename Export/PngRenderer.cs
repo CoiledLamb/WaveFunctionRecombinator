@@ -103,6 +103,14 @@ public static class PngRenderer
             }
         }
 
+        /// <summary>The canvas as PNG file bytes.</summary>
+        public byte[] ToPngBytes()
+        {
+            using var ms = new MemoryStream();
+            WritePng(ms, Width, Height, Pixels);
+            return ms.ToArray();
+        }
+
         public void SavePng(string path)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);

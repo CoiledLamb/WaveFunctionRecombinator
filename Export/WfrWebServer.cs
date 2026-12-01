@@ -690,6 +690,25 @@ public static class WfrWebServer
                 return;
             }
 
+            if (method == "POST" && path == "/api/export")
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                var req = JsonSerializer.Deserialize<CompileRequestDto>(reader.ReadToEnd(), JsonOpts)
+                    ?? throw new InvalidDataException("Invalid export request JSON.");
+                var palette = ToValidatedPalette(req.Palette);
+                var pixels = ToValidatedBitmap(req.Pixels, req.Width, req.Height, palette.Length, req.BgColor, "pixels");
+                var bundle = EngineExport.Build(new EngineExport.Request(
+                    req.Name, pixels, req.Width, req.Height, palette, (byte)req.BgColor,
+                    req.PatternSize, req.Symmetry, req.PeriodicInput, req.PeriodicOutput,
+                    req.GenW, req.GenH,
+                    req.GroundColor, req.SkyColor, req.ClosedBorder));
+                ctx.Response.Headers["X-Wfr-Patterns"] = bundle.PatternCount.ToString();
+                if (bundle.SizeClamped) ctx.Response.Headers["X-Wfr-Size-Clamped"] = $"{EngineExport.MinOutSize}..{EngineExport.MaxOutSize}";
+                ctx.Response.Headers["Content-Disposition"] = $"attachment; filename=\"{bundle.BaseName}_export.zip\"";
+                WriteBytes(ctx.Response, 200, "application/zip", EngineExport.ToZip(bundle));
+                return;
+            }
+
             if (method == "POST" && path == "/api/size-curve")
             {
                 using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
@@ -1659,6 +1678,7 @@ public static class WfrWebServer
           <button id="btnKeepParent" class="save-btn" title="keep these edits as a parent" aria-label="Keep these edits as a crossover parent"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7"/><path d="M12 12v5"/></svg></button>
           <button id="btnCanvasSize" class="save-btn" title="canvas size" aria-label="Canvas size" aria-expanded="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></svg></button>
           <button id="btnTilePreview" class="save-btn" title="wrap preview: off" aria-label="Wrap preview" aria-pressed="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg></button>
+          <button id="btnExportInput" class="save-btn" title="export model for engines (json + gumin xml)" aria-label="Export input sample model"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="M4 7.5 12 12l8-4.5"/><path d="M12 12v9"/></svg></button>
           <button id="btnSaveInput" class="save-btn" title="save sample (1:1 PNG)" aria-label="Save input sample PNG"></button>
           <button id="btnClearLock" style="padding:3px 9px;font-size:0.72rem">clear locks</button>
         </div>
@@ -1783,7 +1803,7 @@ public static class WfrWebServer
         <div class="pane-sub" id="metrics" aria-live="polite"></div>
         <div class="mini-pair">
           <div class="pane"><div class="pane-head"><div class="pane-title">original</div></div><canvas id="cOrigSmall"></canvas></div>
-          <div class="pane"><div class="pane-head"><div class="pane-title" id="selSmallTitle">solved</div><button id="btnPromote" class="save-btn" style="margin-left:auto" disabled title="use solved as input" aria-label="Use solved sample as input"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></button><button id="btnDownload" class="save-btn" disabled title="save solved sample (1:1 PNG)" aria-label="Save solved sample PNG"></button></div><canvas id="cSelSmall"></canvas></div>
+          <div class="pane"><div class="pane-head"><div class="pane-title" id="selSmallTitle">solved</div><button id="btnPromote" class="save-btn" style="margin-left:auto" disabled title="use solved as input" aria-label="Use solved sample as input"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></button><button id="btnExportSolved" class="save-btn" disabled title="export model for engines (json + gumin xml)" aria-label="Export solved sample model"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="M4 7.5 12 12l8-4.5"/><path d="M12 12v9"/></svg></button><button id="btnDownload" class="save-btn" disabled title="save solved sample (1:1 PNG)" aria-label="Save solved sample PNG"></button></div><canvas id="cSelSmall"></canvas></div>
         </div>
       </div>
 
@@ -1851,6 +1871,7 @@ let strokeSnap = null;    // state before the current stroke, pushed on its firs
 // Last static 3x3 check of the editor: dead = Map(cell -> pruning round), seam = Set(cell).
 let junctions = null;
 let lastResult = null;
+let lastRunPayload = null;   // the settings the last compile ran with (exports of its results use these)
 let selCell = null;
 
 function displayPalette(pal) {
@@ -3165,6 +3186,7 @@ document.getElementById('btnRun').onclick = async () => {
       genW: Number(document.getElementById('inGenW').value),
       genH: Number(document.getElementById('inGenH').value)
     };
+    lastRunPayload = payload;
     const resp = await postApi('/api/compile-stream', JSON.stringify(payload), { signal: ctl.signal });
     if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
 
@@ -3215,10 +3237,12 @@ function doneText(D) {
 function showFinal(D) {
   document.getElementById('progFill').style.width = '100%';
   lastResult = D;
+  D.runSettings = lastRunPayload;
   selCell = D.cells.reduce((a, b) => (!a || b.fitness > a.fitness ? b : a), null);
   const auditing = D.cells.some(c => c.pass && !c.pass.audited) || (D.origPass && !D.origPass.audited);
   setStatus(doneText(D) + (auditing ? ' auditing pass rates…' : ''));
   document.getElementById('btnDownload').disabled = !selCell;
+  document.getElementById('btnExportSolved').disabled = !selCell;
   document.getElementById('btnPromote').disabled = !selCell;
   renderResult();
   if (selCell) runReroll(true);
@@ -3688,6 +3712,58 @@ document.getElementById('chkNovel').onchange = e => {
 document.getElementById('btnDownload').onclick = () => {
   if (!lastResult || !selCell) return;
   downloadIndexedPng(selCell.bitmap, lastResult.palette, lastResult.bw, lastResult.bh, `${lastResult.name}_${lastResult.profile}_solved.png`);
+};
+// Engine export: the server compiles the sample and sends back a zip (model json, a gumin
+// samples.xml snippet, samples/<name>.png). The input pane exports with the controls as they are now;
+// a solved sample exports with the settings its compile ran with.
+function liveExportSettings() {
+  return {
+    symmetry: Number(document.getElementById('selSym').value),
+    periodicInput: document.getElementById('chkPerIn').checked,
+    periodicOutput: document.getElementById('chkPerOut').checked,
+    groundColor: Number(document.getElementById('selGround').value),
+    skyColor: Number(document.getElementById('selSky').value),
+    closedBorder: document.getElementById('chkClosed').checked,
+    patternSize: Number(document.getElementById('selN').value),
+    genW: Number(document.getElementById('inGenW').value),
+    genH: Number(document.getElementById('inGenH').value)
+  };
+}
+async function exportModel(name, w, h, pixels, palette, bgColor, settings, btn) {
+  btn.disabled = true;
+  try {
+    const { symmetry, periodicInput, periodicOutput, groundColor, skyColor, closedBorder, patternSize, genW, genH } = settings;
+    const payload = { name, width: w, height: h, pixels, palette, bgColor,
+      symmetry, periodicInput, periodicOutput, groundColor, skyColor, closedBorder, patternSize, genW, genH };
+    const resp = await postApi('/api/export', JSON.stringify(payload));
+    if (!resp.ok) { let msg = `HTTP ${resp.status}`; try { msg = (await resp.json()).error || msg; } catch {} throw new Error(msg); }
+    const blob = await resp.blob();
+    const m = /filename="([^"]+)"/.exec(resp.headers.get('Content-Disposition') || '');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.download = m ? m[1] : `${name}_export.zip`;
+    a.href = url;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const n = resp.headers.get('X-Wfr-Patterns');
+    const clamp = resp.headers.get('X-Wfr-Size-Clamped');
+    setStatus(`exported ${n ? n + ' patterns' : a.download} (n=${patternSize}, sym ${symmetry})${clamp ? `, map size kept to ${clamp}` : ''}.`);
+  } catch (err) {
+    setStatus('export failed: ' + lcFirst(err.message), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+document.getElementById('btnExportInput').onclick = e => {
+  if (!currentBmp) return;
+  // the same sample compile would use: a blank canvas with parents exports parent 1
+  exportModel(currentBmp.name, currentBmp.width, currentBmp.height, compileInputs().pixels, currentBmp.palette, currentBmp.bgColor, liveExportSettings(), e.currentTarget);
+};
+document.getElementById('btnExportSolved').onclick = e => {
+  if (!lastResult || !selCell) return;
+  const run = lastResult.runSettings || liveExportSettings();
+  const bg = lastResult.bgColor ?? run.bgColor ?? 0;
+  exportModel(`${lastResult.name}_${lastResult.profile}_solved`, lastResult.bw, lastResult.bh, selCell.bitmap, lastResult.palette, bg, run, e.currentTarget);
 };
 document.getElementById('btnSaveInput').onclick = () => {
   if (!currentBmp) return;

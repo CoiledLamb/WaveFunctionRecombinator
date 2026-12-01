@@ -9,12 +9,18 @@ namespace WfrQud.Core;
 /// configurable symmetry (1 = none, 4 = 90-deg rotations, 8 = full D4 rotations + reflections),
 /// and CSR neighbor lists for ultra-fast AC-4 supporter-count propagation.
 /// </summary>
-public sealed class OverlappingModel3x3
+public sealed partial class OverlappingModel3x3
 {
     public const int MaxPatterns = 1024;
 
     /// <summary>Pattern side N (2, 3 or 4). Cells output the pattern's anchor pixel, see <see cref="PatternWindow"/>.</summary>
     public int PatternSize { get; private init; } = 3;
+
+    /// <summary>
+    /// Each pattern's N x N pixels, packed by <see cref="PatternWindow.Encode"/> (row-major, 4 bits per pixel).
+    /// What exports write out; see <see cref="ToModelJson"/>.
+    /// </summary>
+    public ulong[] PatternCodes { get; private init; } = [];
     public int ColorCount { get; }
     public byte BackgroundColor { get; }
     public int PatternCount { get; }
@@ -248,7 +254,7 @@ public sealed class OverlappingModel3x3
         return new OverlappingModel3x3(
             colorCount, bgColor, n, words, center, weights, solidBgId,
             offsets, idsList.ToArray(), compatTemplate, solidCompat)
-        { PatternSize = nSize };
+        { PatternSize = nSize, PatternCodes = idToCode.ToArray() };
     }
 }
 

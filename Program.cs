@@ -41,6 +41,10 @@ if (mode is "help" or "--help" or "-h")
       --parents <a.png,b.png>         Hand-edited copies of the input (same size and colors) to splice from
       --zero-abort <N>                Stop screening a candidate after N rolls with no pass (default 4, 0 = off)
 
+      wfr export --input <sample.png> [--n 3] [--sym 8] [--periodic-input true] [--periodic-output false] [--gen-w W --gen-h H] [--out <dir>]
+          Write <name>.wfr.json (precompiled patterns, weights, CSR adjacency), a Gumin <name>.samples.xml snippet
+          and samples/<name>.png, ready for game engines or Maxim Gumin's WaveFunctionCollapse.
+
       wfr truthcheck --input <sample> [compile options] [--truth 500]
           Run a compile, then re-measure every elite and the original with --truth fresh
           collapses and print how far the reported pass rates sit from that truth.
@@ -292,6 +296,22 @@ if (mode == "truthcheck")
     Console.WriteLine($"  search {res.Elapsed.TotalSeconds:F1}s | whole run {runSec:F1}s | {res.TotalEvaluated} candidates | {res.TotalCollapses:N0} collapses | {res.FilledCells} elites");
     var t = TruthCheck.Run(res, truthRolls);
     TruthCheck.Print(t);
+    return;
+}
+
+if (mode == "export")
+{
+    var (profile, bmp, _, _) = PrepareCompile("export");
+    var bundle = EngineExport.Build(new EngineExport.Request(
+        bmp.Name, bmp.Pixels, bmp.Width, bmp.Height, bmp.Palette, bmp.BackgroundColorIndex,
+        profile.PatternSize, profile.Symmetry, profile.PeriodicInput, profile.PeriodicOutput,
+        profile.GenWidth, profile.GenHeight, profile.GroundColor, profile.SkyColor, profile.ClosedBorder));
+    string exportDir = GetArg(args, "--out") ?? Path.Combine(outDir, "export", bundle.BaseName);
+    EngineExport.WriteTo(bundle, exportDir);
+    Console.WriteLine($"Exported {bundle.PatternCount} patterns (N={profile.PatternSize}, symmetry {profile.Symmetry}) to {exportDir}");
+    Console.WriteLine($"  {bundle.ModelFile}, {bundle.XmlFile}, samples/{bundle.SampleFile}");
+    if (bundle.SizeClamped)
+        Console.WriteLine($"  note: --gen-w/--gen-h kept to {EngineExport.MinOutSize}..{EngineExport.MaxOutSize} in the export");
     return;
 }
 
