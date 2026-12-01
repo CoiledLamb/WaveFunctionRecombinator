@@ -1,5 +1,6 @@
 using WfrQud.Core;
 using WfrQud.Export;
+using WfrQud.Studio;
 using WfrQud.Profiles;
 using WfrQud.Tests;
 
@@ -137,7 +138,7 @@ if (mode == "ui")
     string presetsDir = Path.Combine(projectRoot, "presets", "warren_snippets");
     string assetsDir = Path.Combine(projectRoot, "assets");
     bool openBrowser = zeroArgsLaunch || args.Any(a => a.Equals("--open", StringComparison.OrdinalIgnoreCase));
-    WfrWebServer.Run(port, inputsDir, presetsDir, assetsDir, openBrowser);
+    StudioServer.Run(port, inputsDir, presetsDir, assetsDir, openBrowser);
     return;
 }
 

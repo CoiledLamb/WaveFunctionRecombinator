@@ -16,6 +16,8 @@
   <ItemGroup>
     <!-- selftests (Tests/, built into WfrQud) poke at engine internals -->
     <InternalsVisibleTo Include="WfrQud" />
+    <!-- turns on the platform analyzer (CA1416): anything here that can't run in a browser warns at build -->
+    <SupportedPlatform Include="browser" />
   </ItemGroup>
 
 </Project>
