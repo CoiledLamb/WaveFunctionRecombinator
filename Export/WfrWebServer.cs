@@ -1800,7 +1800,7 @@ public static class WfrWebServer
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px">
         <span class="hint" id="lockInfo" style="margin-top:0;line-height:1.25">click or drag to lock pixels</span>
         <div style="display:flex;gap:5px;flex-shrink:0">
-          <button id="btnSlice" class="save-btn" title="slice into rooms (with a selection: check just that box)" aria-label="Slice into rooms"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9"/><path d="M14.5 14.5 20 20"/><path d="M8.1 8.1 12 12"/></svg></button>
+          <button id="btnSlice" class="save-btn" title="slice into rooms (with a selection: check just that box; select tool: drag a room's edge, alt+drag to move it)" aria-label="Slice into rooms"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9"/><path d="M14.5 14.5 20 20"/><path d="M8.1 8.1 12 12"/></svg></button>
           <button id="btnKeepParent" class="save-btn" title="keep these edits as a parent (only the selected ones, with a selection)" aria-label="Keep these edits as a crossover parent"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7"/><path d="M12 12v5"/></svg></button>
           <button id="btnCanvasSize" class="save-btn" title="canvas size" aria-label="Canvas size" aria-expanded="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></svg></button>
           <button id="btnTilePreview" class="save-btn" title="wrap preview: off" aria-label="Wrap preview" aria-pressed="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg></button>
@@ -2486,7 +2486,8 @@ async function sliceRooms(opts = {}) {
 function overlaps(a, b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
 document.getElementById('btnSlice').onclick = () => sliceRooms();
 
-// Select tool: dragging a room's edge (or corner) moves that cut; the room is re-checked on release.
+// Select tool: dragging a room's edge (or corner) moves that cut, alt+drag inside a room moves the whole
+// box; either way the room is re-checked on release.
 let roomDrag = null;
 function canvasCellF(e) {
   const c = lockCanvas, r = c.getBoundingClientRect(), px = Number(c.dataset.px || 14);
@@ -2517,10 +2518,17 @@ function dragRoomEdge(e) {
   const o = d.orig;
   let x0 = o.x, y0 = o.y, x1 = o.x + o.w, y1 = o.y + o.h;
   const gx = Math.round(fx), gy = Math.round(fy);
+  if (d.move) {
+    // Alt+drag inside a room moves the whole box, kept inside the canvas.
+    const dx = Math.max(-o.x, Math.min(b.width - o.x - o.w, Math.round(fx - d.sx)));
+    const dy = Math.max(-o.y, Math.min(b.height - o.y - o.h, Math.round(fy - d.sy)));
+    x0 += dx; x1 += dx; y0 += dy; y1 += dy;
+  } else {
   if (d.sides.includes('l')) x0 = Math.max(0, Math.min(gx, x1 - minSide));
   if (d.sides.includes('r')) x1 = Math.min(b.width, Math.max(gx, x0 + minSide));
   if (d.sides.includes('t')) y0 = Math.max(0, Math.min(gy, y1 - minSide));
   if (d.sides.includes('b')) y1 = Math.min(b.height, Math.max(gy, y0 + minSide));
+  }
   const next = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   const cur = d.room;
   if (next.x === cur.x && next.y === cur.y && next.w === cur.w && next.h === cur.h) return;
@@ -3020,6 +3028,8 @@ lockCanvas.onmousedown = e => {
   e.preventDefault();
   if (brushMode === 'select') {
     const [x, y] = cellXY(i);
+    const inRoom = e.altKey && liveRooms().find(r => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h);
+    if (inRoom) { const [fx, fy] = canvasCellF(e); roomDrag = { room: inRoom, orig: { ...inRoom }, move: true, sx: fx, sy: fy, base: editorSnapshot() }; return; }
     const edge = !e.shiftKey && roomEdgeAt(e);
     if (edge) { roomDrag = { room: edge.room, orig: { ...edge.room }, sides: edge.sides, base: editorSnapshot() }; return; }
     if (insideSel(x, y) && !e.shiftKey) selDrag = { move: true, sx: x, sy: y, rect: selRect(), base: editorSnapshot(), moved: false };
@@ -3171,7 +3181,8 @@ lockCanvas.onmousemove = e => {
     if (roomDrag) { dragRoomEdge(e); return; }
     if (!selDrag) {
       const edge = roomEdgeAt(e);
-      lockCanvas.style.cursor = edge ? edgeCursor(edge.sides) : insideSel(x, y) ? 'move' : '';
+      const inRoom = e.altKey && liveRooms().some(r => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h);
+      lockCanvas.style.cursor = inRoom ? 'move' : edge ? edgeCursor(edge.sides) : insideSel(x, y) ? 'move' : '';
       return;
     }
     if (selDrag.move) {
