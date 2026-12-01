@@ -28,17 +28,17 @@ public static class ExportTests
 
     private static readonly string[] Samples = ["inputs/road_web_2color.png", "inputs/archipelago_4color.png"];
 
-    private static OverlappingModel3x3? CompileOf(IndexedBitmap b, int n, int sym, bool perIn)
-        => OverlappingModel3x3.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex,
+    private static OverlappingModelNxN? CompileOf(IndexedBitmap b, int n, int sym, bool perIn)
+        => OverlappingModelNxN.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex,
             periodicInput: perIn, symmetry: sym, requireSolidBg: false, patternSize: n);
 
-    private static string JsonOf(OverlappingModel3x3 m, int sym, bool perIn)
+    private static string JsonOf(OverlappingModelNxN m, int sym, bool perIn)
         => m.ToModelJson(new ModelExportInfo("t", sym, perIn, ["#000000", "#ffffff80"], new ModelExportOutput(20, 12, false, 1, -1, true)));
 
     private static void ExpectBad(string json, string what)
     {
         bool threw = false;
-        try { OverlappingModel3x3.FromModelJson(json); }
+        try { OverlappingModelNxN.FromModelJson(json); }
         catch (InvalidDataException) { threw = true; }
         Check(threw, $"{what}: expected the loader to refuse it");
     }
@@ -95,7 +95,7 @@ public static class ExportTests
                             var m = CompileOf(b, n, sym, perIn);
                             if (m is null) continue;
                             string tag = $"{rel} n={n} sym={sym} perIn={perIn}";
-                            var r = OverlappingModel3x3.FromModelJson(JsonOf(m, sym, perIn), out var info);
+                            var r = OverlappingModelNxN.FromModelJson(JsonOf(m, sym, perIn), out var info);
                             tried++;
                             Check(r.PatternSize == n && r.ColorCount == m.ColorCount && r.BackgroundColor == m.BackgroundColor, $"{tag}: header");
                             Check(r.PatternCount == m.PatternCount && r.PatternCodes.SequenceEqual(m.PatternCodes), $"{tag}: patterns");
@@ -127,7 +127,7 @@ public static class ExportTests
         {
             var m = CompileOf(Load(Samples[0]), 3, 8, true)!;
             string good = JsonOf(m, 8, true);
-            OverlappingModel3x3.FromModelJson(good);
+            OverlappingModelNxN.FromModelJson(good);
             ExpectBad(good.Replace("\"version\": 1", "\"version\": 2"), "future version");
             ExpectBad(good.Replace("\"format\": \"wfr-overlapping-model\"", "\"format\": \"other\""), "wrong format");
             ExpectBad(good.Replace("\"N\": 3", "\"N\": 5"), "N=5");
@@ -198,14 +198,14 @@ public static class ExportTests
                 Check(want.R == got.R && want.G == got.G && want.B == got.B, $"png pixel {i} color");
             }
 
-            var model = OverlappingModel3x3.FromModelJson(bundle.ModelJson, out var info);
+            var model = OverlappingModelNxN.FromModelJson(bundle.ModelJson, out var info);
             Check(model.PatternCount == bundle.PatternCount && info.Name == "my_map__v2" && info.Palette!.Length == b.Palette.Length, "json in the bundle loads");
 
             Check(!bundle.SizeClamped, "40x30 is in range");
             var big = EngineExport.Build(new EngineExport.Request("big", b.Pixels, b.Width, b.Height, b.Palette, b.BackgroundColorIndex,
                 3, 8, true, false, 2000, 2, -1));
             Check(big.SizeClamped && big.SamplesXml.Contains("width=\"512\"") && big.SamplesXml.Contains("height=\"4\""), "out-of-range size is clamped to 4..512");
-            _ = OverlappingModel3x3.FromModelJson(big.ModelJson, out var bi);
+            _ = OverlappingModelNxN.FromModelJson(big.ModelJson, out var bi);
             Check(bi.Output!.Width == 512 && bi.Output.Height == 4, "json carries the clamped size");
 
             var plain = EngineExport.GuminSamplesXml("x", new EngineExport.Request("x", b.Pixels, b.Width, b.Height, b.Palette, 0, 2, 8, false, true, 48, 48));

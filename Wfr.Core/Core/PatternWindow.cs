@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 namespace WfrQud.Core;
 
 /// <summary>
-/// N x N overlapping-pattern geometry shared by <see cref="OverlappingModel3x3.Compile(byte[],int,int,int,byte,bool,int,bool,int)"/>
+/// N x N overlapping-pattern geometry shared by <see cref="OverlappingModelNxN.Compile(byte[],int,int,int,byte,bool,int,bool,int)"/>
 /// and <see cref="StaticDeadPatterns"/> (issue #16), for N in 2..4.
 /// <para>
 /// A pattern is packed row-major, top-left first, 4 bits per pixel: N=4 fills a ulong exactly. A window is

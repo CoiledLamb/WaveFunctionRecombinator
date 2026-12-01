@@ -30,12 +30,12 @@ public static class BorderPinTests
     private static IndexedBitmap Preset(string file)
         => PngDecoder.LoadIndexedPng(Path.Combine(Root(), "presets", "warren_snippets", file), autoCropBorder: false);
 
-    private static OverlappingModel3x3 Model(IndexedBitmap b, bool periodic, int sym)
-        => OverlappingModel3x3.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, periodic, sym)
+    private static OverlappingModelNxN Model(IndexedBitmap b, bool periodic, int sym)
+        => OverlappingModelNxN.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, periodic, sym)
            ?? throw new CheckFailed($"{b.Name}: no model");
 
     /// <summary>Solves <paramref name="rolls"/> fixed-seed maps and hands each passing one to <paramref name="onPass"/>.</summary>
-    private static int Rolls(OverlappingModel3x3 m, int w, int h, BorderPins pins, int rolls, Action<byte[]> onPass, ulong seed = 5100)
+    private static int Rolls(OverlappingModelNxN m, int w, int h, BorderPins pins, int rolls, Action<byte[]> onPass, ulong seed = 5100)
     {
         var ws = new OverlappingWorkspace();
         int pass = 0;
@@ -150,7 +150,7 @@ public static class BorderPinTests
             // Color 1 only ever appears as a lone pixel, so a whole row of it is impossible.
             var px = new byte[25];
             px[12] = 1;
-            var m = OverlappingModel3x3.Compile(px, 5, 5, colorCount: 2, bgColor: 0, periodicInput: true, symmetry: 8)!;
+            var m = OverlappingModelNxN.Compile(px, 5, 5, colorCount: 2, bgColor: 0, periodicInput: true, symmetry: 8)!;
             var ws = new OverlappingWorkspace { Contradictions = new ContradictionLog() };
             var rng = new FastRng(1);
             bool ok = OverlappingWfcSolver.SolveOpen(m, 12, 10, ref rng, ws, out _, border: new BorderPins(top: 1));
@@ -227,16 +227,16 @@ public static class EntropyHeapTests
         if (!ok) throw new CheckFailed(message);
     }
 
-    private static OverlappingModel3x3 Model(string rel, bool periodic = true, int sym = 8)
+    private static OverlappingModelNxN Model(string rel, bool periodic = true, int sym = 8)
     {
         string root = Directory.GetCurrentDirectory();
         foreach (var dir in new[] { root, AppContext.BaseDirectory, Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..")) })
             if (Directory.Exists(Path.Combine(dir, "inputs"))) { root = dir; break; }
         var b = PngDecoder.LoadIndexedPng(Path.Combine(root, rel), autoCropBorder: false);
-        return OverlappingModel3x3.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, periodic, sym)!;
+        return OverlappingModelNxN.Compile(b.Pixels, b.Width, b.Height, b.Palette.Length, b.BackgroundColorIndex, periodic, sym)!;
     }
 
-    private static (int Pass, ulong Hash) Rolls(OverlappingModel3x3 m, int w, int h, int n, bool legacy, ulong seed = 31000)
+    private static (int Pass, ulong Hash) Rolls(OverlappingModelNxN m, int w, int h, int n, bool legacy, ulong seed = 31000)
     {
         var ws = new OverlappingWorkspace { LegacyEntropyScan = legacy };
         ulong hash = 1469598103934665603UL;

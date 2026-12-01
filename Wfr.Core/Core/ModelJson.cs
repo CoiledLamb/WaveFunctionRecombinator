@@ -34,7 +34,7 @@ public sealed record ModelExportOutput(int Width, int Height, bool Periodic, int
 /// </list>
 /// </para>
 /// </summary>
-public sealed partial class OverlappingModel3x3
+public sealed partial class OverlappingModelNxN
 {
     public const string JsonFormat = "wfr-overlapping-model";
     public const int JsonVersion = 1;
@@ -92,13 +92,13 @@ public sealed partial class OverlappingModel3x3
     }
 
     /// <summary>Loads a model written by <see cref="ToModelJson"/>.</summary>
-    public static OverlappingModel3x3 FromModelJson(string json) => FromModelJson(json, out _);
+    public static OverlappingModelNxN FromModelJson(string json) => FromModelJson(json, out _);
 
     /// <summary>
     /// Loads a model written by <see cref="ToModelJson"/>, checking it as it goes (sizes, ranges, and that every
     /// adjacency is listed from both sides). Throws <see cref="InvalidDataException"/> on a bad file.
     /// </summary>
-    public static OverlappingModel3x3 FromModelJson(string json, out ModelExportInfo info)
+    public static OverlappingModelNxN FromModelJson(string json, out ModelExportInfo info)
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -198,7 +198,7 @@ public sealed partial class OverlappingModel3x3
             root.TryGetProperty("periodicInput", out var pi) && pi.GetBoolean(),
             palette, output);
 
-        return new OverlappingModel3x3(colorCount, (byte)bg, count, words, center, weights, solidBgId, offsets, ids, compat, solidCompat)
+        return new OverlappingModelNxN(colorCount, (byte)bg, count, words, center, weights, solidBgId, offsets, ids, compat, solidCompat)
         { PatternSize = n, PatternCodes = codes };
 
         static int[] ReadInts(JsonElement a) => a.EnumerateArray().Select(e => e.GetInt32()).ToArray();

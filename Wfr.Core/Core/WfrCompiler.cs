@@ -196,7 +196,7 @@ public static class WfrCompiler
         var roles = ColorRoles.Resolve(profile, orig, bw, bh, kColors, bg);
         if (profile.WallRim || profile.FloorColor >= 0)
             profile = profile with { FloorColor = roles.Floor, WallColor = roles.Wall };
-        var origModel = OverlappingModel3x3.Compile(orig, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
+        var origModel = OverlappingModelNxN.Compile(orig, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
         int origPatterns = origModel?.PatternCount ?? 300;
 
         var ctx = new EvalContext(orig, origPatterns, bw, bh, kColors, bg, targetMotifs, targetHist, profile, roles);
@@ -279,7 +279,7 @@ public static class WfrCompiler
             // Roll 1 live sample whenever a new best bitmap appears (~1.5 ms total per batch!)
             if (best is not null && !ReferenceEquals(best.Pixels, lastPreviewBmp))
             {
-                var pModel = OverlappingModel3x3.Compile(best.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
+                var pModel = OverlappingModelNxN.Compile(best.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
                 if (pModel is not null)
                 {
                     var pRng = new FastRng(0xB17E_0001UL + (ulong)evaluated * 997UL);
@@ -502,7 +502,7 @@ public static class WfrCompiler
             {
                 var el = filled[idx];
                 var rng = new FastRng(0xA11_0001UL + (ulong)idx * 7919UL);
-                var model = OverlappingModel3x3.Compile(el.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
+                var model = OverlappingModelNxN.Compile(el.Pixels, bw, bh, kColors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
                 if (model is null) return ws;
 
                 var samples = new List<byte[]>(2);
@@ -653,7 +653,7 @@ public static class WfrCompiler
     public static SizePoint[] SizeCurve(byte[] pixels, int w, int h, int colors, byte bg, ProfileTargetConfig profile, int rollouts = 50, CancellationToken cancellationToken = default)
     {
         var po = new ParallelOptions { CancellationToken = cancellationToken };
-        var model = OverlappingModel3x3.Compile(pixels, w, h, colors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
+        var model = OverlappingModelNxN.Compile(pixels, w, h, colors, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
         if (model is null) return [];
 
         // The solver's per-cell tables are single arrays of cells × patterns × 4 entries, so one
@@ -863,7 +863,7 @@ public static class WfrCompiler
         var targetMotifs = ctx.TargetMotifs;
         var targetHist = ctx.TargetHist;
         var profile = ctx.Profile;
-        var model = OverlappingModel3x3.Compile(bitmap, bw, bh, colorCount, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
+        var model = OverlappingModelNxN.Compile(bitmap, bw, bh, colorCount, bg, periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, patternSize: profile.PatternSize);
         int maxAllowed = MaxPatternsAllowed(origPatterns);
         if (model is null || model.PatternCount > maxAllowed)
             return new WfrEval(false, -1, 0, 0, model?.PatternCount ?? 0, 0, 0, new(), [], profile.GenWidth, profile.GenHeight, []);
@@ -1380,7 +1380,7 @@ public static class WfrCompiler
 
     /// <summary>Candidates whose model has more patterns than this are discarded without a roll.</summary>
     public static int MaxPatternsAllowed(int origPatterns)
-        => Math.Min(OverlappingModel3x3.MaxPatterns - 1, Math.Max(480, (int)(origPatterns * 1.45)));
+        => Math.Min(OverlappingModelNxN.MaxPatterns - 1, Math.Max(480, (int)(origPatterns * 1.45)));
 
     private static int PickWeighted(double[] cdf, double u)
     {

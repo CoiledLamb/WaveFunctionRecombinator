@@ -1,5 +1,6 @@
 using WfrQud.Core;
 using WfrQud.Export;
+using WfrQud.Studio;
 using WfrQud.Profiles;
 using WfrQud.Tests;
 
@@ -137,7 +138,7 @@ if (mode == "ui")
     string presetsDir = Path.Combine(projectRoot, "presets", "warren_snippets");
     string assetsDir = Path.Combine(projectRoot, "assets");
     bool openBrowser = zeroArgsLaunch || args.Any(a => a.Equals("--open", StringComparison.OrdinalIgnoreCase));
-    WfrWebServer.Run(port, inputsDir, presetsDir, assetsDir, openBrowser);
+    StudioServer.Run(port, inputsDir, presetsDir, assetsDir, openBrowser);
     return;
 }
 
@@ -420,7 +421,7 @@ if (mode == "compile")
         // Bottom row: [Solved Sample w/ red pixel diffs] -> [Full-size After Collapse w/ red outlines on cells using newly-invented 3x3 patterns!]
         if (best.Eval.SamplePixels.Length > 0)
         {
-            var origModel = OverlappingModel3x3.Compile(
+            var origModel = OverlappingModelNxN.Compile(
                 res.Original.Pixels, res.Original.Width, res.Original.Height,
                 res.Original.Palette.Length, res.Original.BackgroundColorIndex,
                 periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false, patternSize: profile.PatternSize);

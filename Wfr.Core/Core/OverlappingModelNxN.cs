@@ -9,7 +9,7 @@ namespace WfrQud.Core;
 /// configurable symmetry (1 = none, 4 = 90-deg rotations, 8 = full D4 rotations + reflections),
 /// and CSR neighbor lists for ultra-fast AC-4 supporter-count propagation.
 /// </summary>
-public sealed partial class OverlappingModel3x3
+public sealed partial class OverlappingModelNxN
 {
     public const int MaxPatterns = 1024;
 
@@ -76,7 +76,7 @@ public sealed partial class OverlappingModel3x3
         return any ? mask : [];
     }
 
-    private OverlappingModel3x3(
+    private OverlappingModelNxN(
         int colorCount,
         byte bgColor,
         int count,
@@ -119,7 +119,7 @@ public sealed partial class OverlappingModel3x3
                 BgCenterMask[i >> 6] |= 1UL << (i & 63);
     }
 
-    public static OverlappingModel3x3? Compile(
+    public static OverlappingModelNxN? Compile(
         byte[] bitmap,
         int width,
         int height,
@@ -251,7 +251,7 @@ public sealed partial class OverlappingModel3x3
         }
         offsets[n * 4] = idsList.Count;
 
-        return new OverlappingModel3x3(
+        return new OverlappingModelNxN(
             colorCount, bgColor, n, words, center, weights, solidBgId,
             offsets, idsList.ToArray(), compatTemplate, solidCompat)
         { PatternSize = nSize, PatternCodes = idToCode.ToArray() };
@@ -348,7 +348,7 @@ public sealed class OverlappingWorkspace
 public static class OverlappingWfcSolver
 {
     public static bool SolveOpen(
-        OverlappingModel3x3 model,
+        OverlappingModelNxN model,
         int width,
         int height,
         ref FastRng rng,
@@ -375,7 +375,7 @@ public static class OverlappingWfcSolver
     /// Solves an open map while recording RGB superposition-blend frames for live Collapse Crystallization playback.
     /// </summary>
     public static bool SolveOpenTrace(
-        OverlappingModel3x3 model,
+        OverlappingModelNxN model,
         int width,
         int height,
         PngRenderer.Rgba[] palette,
@@ -411,7 +411,7 @@ public static class OverlappingWfcSolver
     /// while pinning all surrounding cells to their existing symbols, then re-solves with AC-4.
     /// </summary>
     public static bool ResamplePatch(
-        OverlappingModel3x3 model,
+        OverlappingModelNxN model,
         int width,
         int height,
         byte[] currentSymbols,
@@ -452,7 +452,7 @@ public static class OverlappingWfcSolver
     }
 
     private static bool RunAc4Core(
-        OverlappingModel3x3 model,
+        OverlappingModelNxN model,
         int gridN,
         int activeN,
         int w,
@@ -717,7 +717,7 @@ public static class OverlappingWfcSolver
     }
 
     private static byte[] CaptureSuperpositionRgb(
-        OverlappingModel3x3 model,
+        OverlappingModelNxN model,
         ulong[] alive,
         int[] pops,
         int activeN,
@@ -789,7 +789,7 @@ public static class OverlappingWfcSolver
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void LogPropagationFailure(
-        OverlappingWorkspace ws, OverlappingModel3x3 model, ulong[] alive, int[] pops,
+        OverlappingWorkspace ws, OverlappingModelNxN model, ulong[] alive, int[] pops,
         int[] g2a, int[] a2g, int w, int h, bool periodic, int ai, int q, int step)
     {
         var log = ws.Contradictions;
@@ -833,7 +833,7 @@ public static class OverlappingWfcSolver
     /// first emptied cell. Failure path only.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void LogEmptyCell(OverlappingWorkspace ws, OverlappingModel3x3 model, int[] pops, int[] a2g, int activeN, int w, int h, int ai, int step)
+    private static void LogEmptyCell(OverlappingWorkspace ws, OverlappingModelNxN model, int[] pops, int[] a2g, int activeN, int w, int h, int ai, int step)
     {
         var log = ws.Contradictions;
         if (log is null) return;
@@ -846,7 +846,7 @@ public static class OverlappingWfcSolver
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void LogTickZero(OverlappingWorkspace ws, OverlappingModel3x3 model, int[] a2g, int w, int h, int ai, int p, ContradictionCause cause)
+    private static void LogTickZero(OverlappingWorkspace ws, OverlappingModelNxN model, int[] a2g, int w, int h, int ai, int p, ContradictionCause cause)
     {
         var log = ws.Contradictions;
         if (log is null) return;
@@ -861,7 +861,7 @@ public static class OverlappingWfcSolver
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool PinBorder(
-        OverlappingModel3x3 model,
+        OverlappingModelNxN model,
         OverlappingWorkspace ws,
         BorderPins border,
         ulong[] alive,
@@ -896,7 +896,7 @@ public static class OverlappingWfcSolver
     }
 
     private static bool PinCellToColor(
-        OverlappingModel3x3 model,
+        OverlappingModelNxN model,
         OverlappingWorkspace ws,
         ulong[] alive,
         int[] pops,
@@ -936,7 +936,7 @@ public static class OverlappingWfcSolver
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool PreBanDead(
-        OverlappingModel3x3 model,
+        OverlappingModelNxN model,
         OverlappingWorkspace ws,
         ulong[] alive,
         int[] pops,
@@ -994,7 +994,7 @@ public static class OverlappingWfcSolver
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool Ban(
-        OverlappingModel3x3 model,
+        OverlappingModelNxN model,
         ulong[] alive,
         int[] pops,
         double[] sumW,
@@ -1033,7 +1033,7 @@ public static class OverlappingWfcSolver
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool PropagateAc4(
-        OverlappingModel3x3 model,
+        OverlappingModelNxN model,
         ulong[] alive,
         short[] compat,
         int[] pops,

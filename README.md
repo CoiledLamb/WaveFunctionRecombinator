@@ -97,8 +97,14 @@ Run `dotnet run -c Release -- help` for all CLI flags (`--sym 1|2|4|8`, `--n 2|3
 
 `dotnet run -c Release -- export --input my_sample.png --n 3 --sym 8` (or the box button next to a sample's save button in Studio) writes:
 
-- `<name>.wfr.json`: the precompiled model, ready to load without re-reading the sample. `patterns[p]` holds N×N color indices (row-major), `weights[p]` how often each was seen, and `adjacency` is CSR: the patterns allowed on side `d` of pattern `p` are `ids[offsets[p*4+d] .. offsets[p*4+d+1])`, with `d` = north, east, south, west (y grows downward). A cell outputs pattern pixel (`anchor`, `anchor`). `OverlappingModel3x3.FromModelJson` loads it back in C#, and [`examples/js/wfr-model.js`](examples/js/wfr-model.js) is a dependency-free reader and solver (about 150 lines) to port to GDScript, Lua or whatever your engine speaks.
+- `<name>.wfr.json`: the precompiled model, ready to load without re-reading the sample. `patterns[p]` holds N×N color indices (row-major), `weights[p]` how often each was seen, and `adjacency` is CSR: the patterns allowed on side `d` of pattern `p` are `ids[offsets[p*4+d] .. offsets[p*4+d+1])`, with `d` = north, east, south, west (y grows downward). A cell outputs pattern pixel (`anchor`, `anchor`). `OverlappingModelNxN.FromModelJson` loads it back in C#, and [`examples/js/wfr-model.js`](examples/js/wfr-model.js) is a dependency-free reader and solver (about 150 lines) to port to GDScript, Lua or whatever your engine speaks.
 - `<name>.samples.xml` + `samples/<name>.png`: a snippet to paste into the `samples.xml` of Maxim Gumin's [WaveFunctionCollapse](https://github.com/mxgmn/WaveFunctionCollapse). Symmetry 1, 2 and 8 give the same patterns and weights there; Gumin's `symmetry="4"` means pattern + mirror + quarter turn + its mirror rather than four rotations, and border pins have no exact Gumin setting (his `ground="True"` pins whichever pattern his scan finds last to the bottom row), so the file says so in a comment when either applies.
+
+### Code layout
+
+- `Wfr.Core/`: the engine as a class library with no http or ui (solver, compiler, scoring, dead-pattern check, room slicer, exports), plus `Studio/StudioApi.cs`, which turns a studio request into a result without knowing how it arrived. It builds for .NET WebAssembly as is.
+- `Studio/`: the local studio. `StudioServer.cs` is the http side (port, host/origin/token checks, routing, streaming), and `web/` is the page (`index.html`, `studio.css`, `studio.js`, `studio-api.js`), embedded in the exe. Every call the page makes goes through `studio-api.js`.
+- `Program.cs`, `Export/` (html reports) and `Tests/` (`wfr selftest`) make up the `WfrQud` command-line app.
 
 ---
 
