@@ -1556,6 +1556,7 @@ public static class WfrWebServer
   .canvas-stack { position: relative; display: inline-block; line-height: 0; }
   .room-pulse { position: absolute; pointer-events: none; border: 2px solid var(--seafoam); border-radius: 1px; animation: room-pulse 1s ease-in-out infinite alternate; }
   @keyframes room-pulse { from { opacity: 0.15; } to { opacity: 0.9; } }
+  #roomStrip { gap: 12px; }
   .parent-strip .room canvas { cursor: pointer; }
   .parent-strip .room.risky canvas { border: 2px dotted var(--room-risk); }
   #lockCanvas { display: block; max-width: 100%; }
@@ -2362,9 +2363,24 @@ function renderRooms() {
     c.onmouseenter = () => { roomHover = k; drawLockEditor(); };
     c.onmouseleave = () => { roomHover = -1; drawLockEditor(); };
     c.onclick = () => useRoom(r, k);
-    wrap.appendChild(c);
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'save-btn';
+    x.textContent = '×';
+    x.title = 'remove room';
+    x.setAttribute('aria-label', `Remove room ${k + 1}`);
+    x.onclick = () => removeRoom(r);
+    wrap.append(c, x);
     strip.appendChild(wrap);
   });
+}
+// Removing a room is an undo step; a later full slice can fill the space again.
+function removeRoom(r) {
+  const b = currentBmp;
+  pushUndo(editorSnapshot());
+  b.rooms = (b.rooms || []).filter(o => o !== r);
+  roomHover = -1;
+  drawLockEditor();
 }
 // Loads a room as the sample. Loading is an undo step, so ctrl+z brings the full image (and its rooms) back.
 function useRoom(r, k) {
@@ -2398,10 +2414,19 @@ function setSliceRunning(on) {
   btn.title = on ? 'stop slicing' : 'slice into rooms (with a selection: check just that box)';
   if (!on) showRoomPulse(null);
 }
+function stopSlice() {
+  if (!sliceCtl) return false;
+  sliceCtl.abort();
+  sliceCtl = null;
+  postApi('/api/slice-stop', '{}').catch(() => {});
+  return true;
+}
 async function sliceRooms() {
-  if (sliceCtl) { sliceCtl.abort(); postApi('/api/slice-stop', '{}').catch(() => {}); return; }
+  if (stopSlice()) return;
   const b = currentBmp;
   if (!b) return;
+  // Each slice (or box check) is one undo step: ctrl+z puts the rooms back as they were.
+  pushUndo(editorSnapshot());
   const box = sel ? selRect() : null;
   // A hand-picked box replaces any room it overlaps; a full slice keeps hand-picked rooms and redoes the rest.
   const manual = liveRooms().filter(r => r.manual && !(box && overlaps(r, box)));
@@ -2433,13 +2458,13 @@ async function sliceRooms() {
         const m = JSON.parse(line);
         if (m.type === 'error') throw new Error(m.error);
         if (m.type === 'cancelled') stopped = true;
-        if (m.type === 'check' && currentBmp === b) showRoomPulse(m);
+        if (m.type === 'check' && currentBmp === b && sliceCtl === ctl) showRoomPulse(m);
         if (m.type !== 'room' && !(m.type === 'skip' && box)) continue;
         // Rooms are checked against the pixels sent; if the canvas changed meanwhile, liveRooms drops them.
         const r = { x: m.x, y: m.y, w: m.w, h: m.h, pass: m.pass, risky: m.type === 'skip', manual: !!box, dead: m.dead || [] };
         r.px = [];
         for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) r.px.push(snapshot[y * b.width + x]);
-        if (currentBmp === b) { b.rooms = [...(b.rooms || []), r]; found++; drawLockEditor(); }
+        if (currentBmp === b && sliceCtl === ctl) { b.rooms = [...(b.rooms || []), r]; found++; drawLockEditor(); }
       }
     }
     if (currentBmp === b) setStatus(stopped ? 'slicing stopped.' : box ? '' : found ? '' : 'no rooms found at these settings.');
@@ -2448,7 +2473,7 @@ async function sliceRooms() {
     else setStatus('slicing stopped.');
   } finally {
     if (sliceCtl === ctl) sliceCtl = null;
-    setSliceRunning(false);
+    if (!sliceCtl) setSliceRunning(false);   // a newer slice may already be running
   }
 }
 function overlaps(a, b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
@@ -2781,13 +2806,13 @@ function moveSelectionPreview(dx, dy) {
 // Palette, size and source are replaced (never mutated) by edits, so keeping references is enough.
 function editorSnapshot() {
   const b = currentBmp;
-  return { bmp: b, pixels: b.pixels.slice(), lock: lockMask.slice(), palette: b.palette, width: b.width, height: b.height, source: b.sourcePixels, bg: b.bgColor, parents: b.parents };
+  return { bmp: b, pixels: b.pixels.slice(), lock: lockMask.slice(), palette: b.palette, width: b.width, height: b.height, source: b.sourcePixels, bg: b.bgColor, parents: b.parents, rooms: b.rooms || [] };
 }
 function restoreSnapshot(s) {
   const paletteChanged = s.bmp !== currentBmp || s.palette !== currentBmp.palette;
   if (s.bmp !== currentBmp || s.width !== currentBmp.width || s.height !== currentBmp.height) { sel = null; lastEndIdx = -1; zoom = 1; }
   currentBmp = s.bmp;
-  Object.assign(currentBmp, { pixels: s.pixels, palette: s.palette, width: s.width, height: s.height, sourcePixels: s.source, bgColor: s.bg, parents: s.parents });
+  Object.assign(currentBmp, { pixels: s.pixels, palette: s.palette, width: s.width, height: s.height, sourcePixels: s.source, bgColor: s.bg, parents: s.parents, rooms: s.rooms || [] });
   lockMask = s.lock;
   if (paletteChanged) setColorOptions(currentBmp.palette);
   document.getElementById('selBg').value = String(currentBmp.bgColor ?? 0);
@@ -2804,6 +2829,7 @@ function pushUndo(s) {
 }
 function undo() {
   if (!undoStack.length || !currentBmp) return false;
+  stopSlice();   // a running slice is the newest step: undo stops it and takes its rooms back
   redoStack.push(editorSnapshot());
   restoreSnapshot(undoStack.pop());
   syncUndoButtons();
@@ -2811,6 +2837,7 @@ function undo() {
 }
 function redo() {
   if (!redoStack.length || !currentBmp) return false;
+  stopSlice();
   undoStack.push(editorSnapshot());
   restoreSnapshot(redoStack.pop());
   syncUndoButtons();
