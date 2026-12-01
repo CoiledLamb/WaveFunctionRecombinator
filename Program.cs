@@ -526,7 +526,27 @@ if (mode == "compile")
     Console.WriteLine($"=== WFR GENERAL COMPILER | Profile: {profile.Name} ({profile.Mode}) ===");
     Console.WriteLine($"  {profile.Description}");
 
-    var res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: heatBias, seed: searchSeed, capRedraws: capRedraws, zeroPassAbort: zeroAbort, crossoverRate: crossoverRate, extraParents: LoadParents(bmp));
+    // ctrl+c stops the search through its cancellation token (cores free within one batch) instead
+    // of killing the process mid-batch; a second ctrl+c falls through to the default hard kill.
+    using var stopCompile = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) =>
+    {
+        if (stopCompile.IsCancellationRequested) return;
+        e.Cancel = true;
+        stopCompile.Cancel();
+        Console.Error.WriteLine("\n  stopping... (ctrl+c again to kill)");
+    };
+    WfrCompileResult res;
+    try
+    {
+        res = WfrCompiler.Run(bmp, profile, canyons, iterations: iters2, rolloutsPerCandidate: rollouts, maxDiffs: maxDiffs, lockMask: lockMask, confirmRollouts: confirmRolls, auditRollouts: auditRolls, heatBias: heatBias, seed: searchSeed, capRedraws: capRedraws, zeroPassAbort: zeroAbort, crossoverRate: crossoverRate, extraParents: LoadParents(bmp), cancellationToken: stopCompile.Token);
+    }
+    catch (OperationCanceledException)
+    {
+        Console.WriteLine("  stopped. nothing was written.");
+        Environment.Exit(130);
+        return;
+    }
     double totalCollapses = res.TotalCollapses;
     double cps = totalCollapses / Math.Max(0.001, res.Elapsed.TotalSeconds);
 
@@ -547,7 +567,10 @@ if (mode == "compile")
     if (best is not null)
     {
         Console.WriteLine($"  Best elite: fitness={best.Eval.Fitness:F2} | pass={PassText(best.Eval)} | {profile.AxisXKey}={best.Eval.AxisX:F2} | {profile.AxisYKey}={best.Eval.AxisY:F2} | patterns={best.Eval.PatternCount} | diffs={best.Eval.PixelDiffs}px");
-        var curve = WfrCompiler.SizeCurve(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex, profile);
+        // a ctrl+c during the size curve just skips it; the search result still gets saved below
+        SizePoint[] curve;
+        try { curve = WfrCompiler.SizeCurve(best.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette.Length, res.Original.BackgroundColorIndex, profile, cancellationToken: stopCompile.Token); }
+        catch (OperationCanceledException) { curve = []; Console.WriteLine("  Size curve: skipped (stopped)"); }
         if (curve.Length > 0)
             Console.WriteLine("  Size curve: " + string.Join(" | ", curve.Select(p => $"{p.Width}x{p.Height} {PassStats.Format(p.Pass)}{(p.Clamped ? " (clamped)" : "")}")));
         string solvedPng = Path.Combine(bmpOutDir, "solved_best.png");
@@ -564,7 +587,7 @@ if (mode == "compile")
                 res.Original.Palette.Length, res.Original.BackgroundColorIndex,
                 periodicInput: profile.PeriodicInput, symmetry: profile.Symmetry, requireSolidBg: false, patternSize: profile.PatternSize);
 
-            var origPatternSet = WfrCompiler.Collect3x3Codes(res.Original.Pixels, res.Original.Width, res.Original.Height, profile.Symmetry, profile.PeriodicInput);
+            var origPatternSet = WfrCompiler.CollectPatternCodes(res.Original.Pixels, res.Original.Width, res.Original.Height, profile.Symmetry, profile.PeriodicInput, profile.PatternSize);
 
             // Generate a clean full-size Before collapse from the Original sample
             byte[] beforePixels = res.OriginalEval.SamplePixels.Length > 0
@@ -585,9 +608,9 @@ if (mode == "compile")
                 }
             }
 
-            // Compute mask of which cells in the After collapse use a 3x3 pattern invented by WFR's edits
+            // Compute mask of which cells in the After collapse use an N x N pattern invented by WFR's edits
             byte[] afterPixels = best.Eval.SamplePixels[0];
-            var newPatMask = WfrCompiler.ComputeNovelPatternMask(afterPixels, best.Eval.SampleWidth, best.Eval.SampleHeight, origPatternSet, profile.PeriodicOutput);
+            var newPatMask = WfrCompiler.ComputeNovelPatternMask(afterPixels, best.Eval.SampleWidth, best.Eval.SampleHeight, origPatternSet, profile.PeriodicOutput, profile.PatternSize);
 
             var pOrig = RenderIndexedCanvas(res.Original.Pixels, res.Original.Width, res.Original.Height, res.Original.Palette, 18, null, null, res.LockMask, res.Original.BackgroundColorIndex);
             var pBefore = RenderIndexedCanvas(beforePixels, best.Eval.SampleWidth, best.Eval.SampleHeight, res.Original.Palette, 10, null, null, null, res.Original.BackgroundColorIndex);

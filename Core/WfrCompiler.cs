@@ -753,6 +753,52 @@ public static class WfrCompiler
         return mask;
     }
 
+    /// <summary>
+    /// Every N x N pattern code (all symmetry variants) of a sample, packed like <see cref="PatternWindow.Encode"/>.
+    /// N=3 goes through <see cref="Collect3x3Codes"/> so its codes and the red "new pattern" outlines stay as they were.
+    /// </summary>
+    public static HashSet<ulong> CollectPatternCodes(byte[] bmp, int w, int h, int symmetry, bool periodicInput, int patternSize)
+    {
+        if (patternSize == 3) return Collect3x3Codes(bmp, w, h, symmetry, periodicInput);
+        PatternWindow.Validate(patternSize);
+        int n = patternSize;
+        var set = new HashSet<ulong>();
+        Span<byte> buf = stackalloc byte[16];
+        Span<ulong> codes = stackalloc ulong[8];
+        int first = PatternWindow.FirstAnchor(n, periodicInput);
+        int nx = PatternWindow.Positions(w, n, periodicInput), ny = PatternWindow.Positions(h, n, periodicInput);
+        for (int y = first; y < first + ny; y++)
+            for (int x = first; x < first + nx; x++)
+            {
+                PatternWindow.Read(bmp, w, 0, 0, w, h, x, y, n, buf);
+                int c = PatternWindow.Variants(buf, n, symmetry, codes);
+                for (int i = 0; i < c; i++) set.Add(codes[i]);
+            }
+        return set;
+    }
+
+    /// <summary>
+    /// Marks each cell whose N x N window (anchored at the cell, like the solver's output) is not in
+    /// <paramref name="origCodes"/> from <see cref="CollectPatternCodes"/> with the same N.
+    /// </summary>
+    public static bool[] ComputeNovelPatternMask(byte[] pixels, int w, int h, HashSet<ulong> origCodes, bool periodic, int patternSize)
+    {
+        if (patternSize == 3) return ComputeNovelPatternMask(pixels, w, h, origCodes, periodic);
+        PatternWindow.Validate(patternSize);
+        int n = patternSize;
+        var mask = new bool[w * h];
+        Span<byte> buf = stackalloc byte[16];
+        int first = PatternWindow.FirstAnchor(n, periodic);
+        int nx = PatternWindow.Positions(w, n, periodic), ny = PatternWindow.Positions(h, n, periodic);
+        for (int y = first; y < first + ny; y++)
+            for (int x = first; x < first + nx; x++)
+            {
+                PatternWindow.Read(pixels, w, 0, 0, w, h, x, y, n, buf);
+                if (!origCodes.Contains(PatternWindow.Encode(buf[..(n * n)], n))) mask[y * w + x] = true;
+            }
+        return mask;
+    }
+
     public static HashSet<ulong> Collect3x3Codes(byte[] bmp, int w, int h, int symmetry, bool periodicInput = true)
     {
         var set = new HashSet<ulong>();
