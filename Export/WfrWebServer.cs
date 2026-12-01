@@ -1786,6 +1786,7 @@ public static class WfrWebServer
           <button id="btnModeLine" type="button" class="icon-btn" title="line: drag from one end to the other" aria-label="Draw a line"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M5 19 19 5"/><circle cx="5" cy="19" r="1.6" fill="currentColor"/><circle cx="19" cy="5" r="1.6" fill="currentColor"/></svg></button>
           <button id="btnModeFill" type="button" class="icon-btn" title="fill: click floods the connected same-color area (inside the selection, if there is one)" aria-label="Fill area"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="m5 11 6-6 8 8-6 6a2 2 0 0 1-2.8 0L5 13.8a2 2 0 0 1 0-2.8z"/><path d="M5 12h13"/><path d="M8 2.5 11 5"/><path d="M20 15.5s1.8 2.2 1.8 3.4a1.8 1.8 0 0 1-3.6 0c0-1.2 1.8-3.4 1.8-3.4z"/></svg></button>
           <button id="btnModeSelect" type="button" class="icon-btn" title="select: drag a box, drag inside to move, del clears, ctrl+c / ctrl+v, L locks, a swatch fills" aria-label="Select pixels"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block" stroke-dasharray="3 2.6"><rect x="4" y="4" width="16" height="16" rx="1"/></svg></button>
+          <button id="btnModeMove" type="button" class="icon-btn" title="move: drag a room to move it, drag its edge to resize; drag empty canvas to pan when zoomed in" aria-label="Move rooms"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M12 3v18M3 12h18"/><path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg></button>
         </div>
         <button id="btnBrushSize" type="button" class="icon-btn" title="brush size 1 ([ and ])" aria-label="Brush size 1"></button>
         <div style="display:flex;gap:4px;margin-left:auto">
@@ -1800,7 +1801,7 @@ public static class WfrWebServer
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px">
         <span class="hint" id="lockInfo" style="margin-top:0;line-height:1.25">click or drag to lock pixels</span>
         <div style="display:flex;gap:5px;flex-shrink:0">
-          <button id="btnSlice" class="save-btn" title="slice into rooms (with a selection: check just that box; select tool: drag a room's edge, alt+drag to move it)" aria-label="Slice into rooms"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9"/><path d="M14.5 14.5 20 20"/><path d="M8.1 8.1 12 12"/></svg></button>
+          <button id="btnSlice" class="save-btn" title="slice into rooms (with a selection: check just that box)" aria-label="Slice into rooms"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9"/><path d="M14.5 14.5 20 20"/><path d="M8.1 8.1 12 12"/></svg></button>
           <button id="btnKeepParent" class="save-btn" title="keep these edits as a parent (only the selected ones, with a selection)" aria-label="Keep these edits as a crossover parent"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7"/><path d="M12 12v5"/></svg></button>
           <button id="btnCanvasSize" class="save-btn" title="canvas size" aria-label="Canvas size" aria-expanded="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></svg></button>
           <button id="btnTilePreview" class="save-btn" title="wrap preview: off" aria-label="Wrap preview" aria-pressed="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg></button>
@@ -2486,9 +2487,23 @@ async function sliceRooms(opts = {}) {
 function overlaps(a, b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
 document.getElementById('btnSlice').onclick = () => sliceRooms();
 
-// Select tool: dragging a room's edge (or corner) moves that cut, alt+drag inside a room moves the whole
-// box; either way the room is re-checked on release.
+// Move tool: dragging a room's edge (or corner) moves that cut, dragging inside a room moves the whole
+// box; either way the room is re-checked on release. Anywhere else it pans (when zoomed in).
 let roomDrag = null;
+function roomHit(e) {
+  const edge = roomEdgeAt(e);
+  if (edge) return edge;
+  const [fx, fy] = canvasCellF(e);
+  const r = liveRooms().find(r => fx >= r.x && fy >= r.y && fx < r.x + r.w && fy < r.y + r.h);
+  return r ? { room: r, sides: null } : null;
+}
+function startRoomDrag(e) {
+  const hit = roomHit(e);
+  if (!hit) return false;
+  const [fx, fy] = canvasCellF(e);
+  roomDrag = { room: hit.room, orig: { ...hit.room }, sides: hit.sides || [], move: !hit.sides, sx: fx, sy: fy, base: editorSnapshot() };
+  return true;
+}
 function canvasCellF(e) {
   const c = lockCanvas, r = c.getBoundingClientRect(), px = Number(c.dataset.px || 14);
   return [(e.clientX - r.left - c.clientLeft) * (c.width / (c.clientWidth || r.width)) / px,
@@ -2638,14 +2653,15 @@ function pickColor(idx) {
 
 function setBrushMode(mode) {
   brushMode = mode;
-  for (const [id, m] of [['btnModeLock', 'lock'], ['btnModePaint', 'paint'], ['btnModeLine', 'line'], ['btnModeFill', 'fill'], ['btnModeSelect', 'select']]) {
+  for (const [id, m] of [['btnModeLock', 'lock'], ['btnModePaint', 'paint'], ['btnModeLine', 'line'], ['btnModeFill', 'fill'], ['btnModeSelect', 'select'], ['btnModeMove', 'move']]) {
     const b = document.getElementById(id);
     b.classList.toggle('active-toggle', m === mode);
     b.setAttribute('aria-pressed', m === mode ? 'true' : 'false');
   }
   // A box survives into fill mode, so you can select an area and then bucket it.
   if (mode !== 'select' && mode !== 'fill' && sel) { sel = null; drawLockEditor(); }
-  document.getElementById('btnBrushSize').disabled = mode === 'select' || mode === 'fill';
+  document.getElementById('btnBrushSize').disabled = mode === 'select' || mode === 'fill' || mode === 'move';
+  document.getElementById('lockCanvas').style.cursor = '';
   renderSwatches();
 }
 document.getElementById('btnModeLock').onclick = () => setBrushMode('lock');
@@ -2653,6 +2669,7 @@ document.getElementById('btnModePaint').onclick = () => setBrushMode('paint');
 document.getElementById('btnModeSelect').onclick = () => setBrushMode('select');
 document.getElementById('btnModeFill').onclick = () => setBrushMode('fill');
 document.getElementById('btnModeLine').onclick = () => setBrushMode('line');
+document.getElementById('btnModeMove').onclick = () => setBrushMode('move');
 
 // Bucket: 4-connected flood of the clicked color, as one undo step.
 // With a selection box, the flood stays inside it.
@@ -3026,12 +3043,9 @@ lockCanvas.onmousedown = e => {
   const i = canvasPixelFromEvent(e);
   if (i < 0 || e.button !== 0) return;
   e.preventDefault();
+  if (brushMode === 'move') { startRoomDrag(e); return; }
   if (brushMode === 'select') {
     const [x, y] = cellXY(i);
-    const inRoom = e.altKey && liveRooms().find(r => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h);
-    if (inRoom) { const [fx, fy] = canvasCellF(e); roomDrag = { room: inRoom, orig: { ...inRoom }, move: true, sx: fx, sy: fy, base: editorSnapshot() }; return; }
-    const edge = !e.shiftKey && roomEdgeAt(e);
-    if (edge) { roomDrag = { room: edge.room, orig: { ...edge.room }, sides: edge.sides, base: editorSnapshot() }; return; }
     if (insideSel(x, y) && !e.shiftKey) selDrag = { move: true, sx: x, sy: y, rect: selRect(), base: editorSnapshot(), moved: false };
     else { sel = { x0: x, y0: y, x1: x, y1: y }; selDrag = { move: false }; drawLockEditor(); }
     return;
@@ -3067,7 +3081,7 @@ lockCanvas.onmousedown = e => {
 function drawCursor(i) {
   const cur = document.getElementById('cursorCanvas'), ctx = cur.getContext('2d');
   ctx.clearRect(0, 0, cur.width, cur.height);
-  if (i < 0 || !currentBmp || brushMode === 'select') return;
+  if (i < 0 || !currentBmp || brushMode === 'select' || brushMode === 'move') return;
   const px = Number(lockCanvas.dataset.px || 14), w = currentBmp.width, h = currentBmp.height;
   const n = brushMode === 'fill' ? 1 : brushSize, lo = -Math.floor((n - 1) / 2);
   const x0 = Math.max(0, i % w + lo), y0 = Math.max(0, Math.floor(i / w) + lo);
@@ -3155,7 +3169,8 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('keyup', e => { if (e.code === 'Space') spaceDown = false; });
 document.getElementById('canvasView').addEventListener('mousedown', e => {
-  if (zoom <= 1 || !(e.button === 1 || (e.button === 0 && spaceDown))) return;
+  const moveTool = e.button === 0 && brushMode === 'move' && !roomHit(e);
+  if (zoom <= 1 || !(e.button === 1 || (e.button === 0 && spaceDown) || moveTool)) return;
   const view = document.getElementById('canvasView');
   pan = { x: e.clientX, y: e.clientY, sl: view.scrollLeft, st: view.scrollTop };
   view.classList.add('panning');
@@ -3174,17 +3189,17 @@ let resizeTimer = null;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawLockEditor, 80); });
 
 lockCanvas.onmousemove = e => {
+  if (brushMode === 'move') {
+    if (roomDrag) { dragRoomEdge(e); return; }
+    const hit = roomHit(e);
+    lockCanvas.style.cursor = hit && hit.sides ? edgeCursor(hit.sides) : hit ? 'move' : zoom > 1 ? 'grab' : '';
+    return;
+  }
   if (brushMode === 'select') {
     const i = canvasPixelFromEvent(e);
     if (i < 0) return;
     const [x, y] = cellXY(i);
-    if (roomDrag) { dragRoomEdge(e); return; }
-    if (!selDrag) {
-      const edge = roomEdgeAt(e);
-      const inRoom = e.altKey && liveRooms().some(r => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h);
-      lockCanvas.style.cursor = inRoom ? 'move' : edge ? edgeCursor(edge.sides) : insideSel(x, y) ? 'move' : '';
-      return;
-    }
+    if (!selDrag) { lockCanvas.style.cursor = insideSel(x, y) ? 'move' : ''; return; }
     if (selDrag.move) {
       const dx = x - selDrag.sx, dy = y - selDrag.sy;
       if (!dx && !dy && !selDrag.moved) return;
